@@ -123,13 +123,16 @@ class UnlimitedSVGEngine:
 
             def _make_fast_moe(m: Any) -> Any:
                 def _fast_moe_infer(x: Any, topk_ids: Any, topk_weight: Any) -> Any:
-                    if x.shape[0] == 1:
-                        idx = topk_ids[0]
-                        gu = torch.bmm(x.expand(idx.shape[0], 1, -1), m._w_gu[idx])
+                    n = x.shape[0]
+                    if n <= 8:
+                        k_per_tok = topk_ids.shape[1]
+                        flat_ids = topk_ids.reshape(-1)
+                        x_exp = x.unsqueeze(1).expand(n, k_per_tok, -1).reshape(n * k_per_tok, 1, -1)
+                        gu = torch.bmm(x_exp, m._w_gu[flat_ids])
                         g, u = gu.chunk(2, dim=-1)
                         h = F.silu(g) * u
-                        out = torch.bmm(h, m._w_dn[idx]).squeeze(1)
-                        return (out * topk_weight[0].unsqueeze(-1).to(out.dtype)).sum(dim=0, keepdim=True)
+                        out = torch.bmm(h, m._w_dn[flat_ids]).squeeze(1).view(n, k_per_tok, -1)
+                        return (out * topk_weight.unsqueeze(-1).to(out.dtype)).sum(dim=1)
 
                     flat_ids = topk_ids.reshape(-1)
                     idxs = flat_ids.argsort()
