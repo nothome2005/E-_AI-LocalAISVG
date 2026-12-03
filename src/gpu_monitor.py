@@ -53,14 +53,15 @@ def get_system_stats() -> dict[str, Any]:
     vram_allocated_mb = 0
 
     if "torch" in sys.modules:
-        torch = sys.modules["torch"]
-        cuda_available = torch.cuda.is_available()
-        bf16_supported = bool(cuda_available and torch.cuda.is_bf16_supported())
-        if cuda_available:
-            try:
-                vram_allocated_mb = int(torch.cuda.memory_allocated(0) / (1024 * 1024))
-            except Exception:
-                vram_allocated_mb = 0
+        try:
+            torch = sys.modules["torch"]
+            if hasattr(torch, "cuda"):
+                cuda_available = torch.cuda.is_available()
+                bf16_supported = bool(cuda_available and torch.cuda.is_bf16_supported())
+                if cuda_available:
+                    vram_allocated_mb = int(torch.cuda.memory_allocated(0) / (1024 * 1024))
+        except Exception:
+            vram_allocated_mb = 0
 
     vm = psutil.virtual_memory()
     stats: dict[str, Any] = {
