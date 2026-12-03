@@ -259,9 +259,9 @@ class UnlimitedSVGEngine:
                     patched = self._apply_moe_fast_path(model)
                     torch.cuda.empty_cache()
 
-                    # Capture CUDA Graph + Static KV Cache for ~100+ tok/s decode on Windows
+                    # Capture CUDA Graph + Static KV Cache (use full 32K context when VRAM allows)
                     free_mb = torch.cuda.mem_get_info()[0] // (1024 * 1024)
-                    static_len = 16384 if free_mb > 2000 else 8192
+                    static_len = 32768 if free_mb > 3000 else 16384
                     try:
                         from .cudagraph_decoder import CudaGraphDecoder
 
