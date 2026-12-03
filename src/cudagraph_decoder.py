@@ -46,10 +46,13 @@ class CudaGraphDecoder:
             (1, 1, 1, max_seq_len), -65504.0, device=self.device, dtype=self.dtype
         )
 
-        # Bucketed CUDA graphs so early tokens only attend over 2K/4K/8K instead of full 32K
-        self.buckets = [b for b in (2048, 4096, 8192, 16384, 32768) if b <= max_seq_len]
+        # Bucketed CUDA graphs so early tokens only attend over 1K/2K/4K/8K instead of full 32K
+        self.buckets = [b for b in (1024, 2048, 4096, 8192, 16384, 32768) if b <= max_seq_len]
         if not self.buckets or self.buckets[-1] != max_seq_len:
             self.buckets.append(max_seq_len)
+
+        self._sync_batch = 8
+        self._ring_buf = torch.zeros(self._sync_batch, device=self.device, dtype=torch.long)
 
         self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]] = {}
         self._capture_all_buckets()
@@ -165,12 +168,13 @@ class CudaGraphDecoder:
 
             limit = min(int(max_new_tokens) - 1, self.max_seq_len - prompt_len - 1)
             greedy = temperature <= 0.0
+            self.static_tok.fill_(next_tok)
 
+            batch_count = 0
             for step in range(limit):
                 if cancel_event is not None and cancel_event.is_set():
                     break
                 pos = prompt_len + step
-                self.static_tok.fill_(next_tok)
                 self.static_cpos.fill_(pos)
                 self.static_mask[0, 0, 0, pos] = 0.0
 
@@ -178,16 +182,28 @@ class CudaGraphDecoder:
                 g.replay()
 
                 if greedy:
-                    next_tok = int(argmax_out.item())
+                    next_gpu_tok = argmax_out.view(())
                 else:
-                    next_tok = self._sample_token(logits_out, temperature)
+                    probs = F.softmax(logits_out.float() / temperature, dim=-1)
+                    next_gpu_tok = torch.multinomial(probs, num_samples=1).view(())
 
-                generated.append(next_tok)
-                if on_token:
-                    on_token(next_tok)
+                self.static_tok.view(()).copy_(next_gpu_tok)
+                self._ring_buf[batch_count].copy_(next_gpu_tok)
+                batch_count += 1
 
-                if eos_token_id is not None and next_tok == eos_token_id:
-                    break
+                if batch_count == self._sync_batch or step == limit - 1:
+                    batch_ids = self._ring_buf[:batch_count].tolist()
+                    batch_count = 0
+                    hit_eos = False
+                    for tid in batch_ids:
+                        generated.append(tid)
+                        if on_token:
+                            on_token(tid)
+                        if eos_token_id is not None and tid == eos_token_id:
+                            hit_eos = True
+                            break
+                    if hit_eos:
+                        break
 
             gen_t = torch.tensor(generated, device=input_ids.device, dtype=input_ids.dtype).unsqueeze(0)
             return torch.cat([input_ids, gen_t], dim=1)
