@@ -107,12 +107,6 @@
           <button class="tab" data-view="code">SVG Код</button>
         </div>
 
-        <div class="stream-stats" id="stream-stats">
-          <span class="badge" id="active-item-badge">Нет активного файла</span>
-          <span class="stat-mono" id="stat-speed"></span>
-          <span class="stat-mono" id="stat-elements"></span>
-        </div>
-
         <div class="stage-tools">
           <button id="btn-checker" class="btn btn-xs btn-ghost active" title="Шахматный фон прозрачности">▦</button>
           <button id="btn-zoom-out" class="btn btn-xs btn-ghost" title="Уменьшить">−</button>
@@ -122,6 +116,12 @@
           <button id="btn-copy-svg" class="btn btn-xs btn-secondary" disabled>📋 Копировать SVG</button>
           <button id="btn-save-svg" class="btn btn-xs btn-primary" disabled>💾 Скачать</button>
         </div>
+      </div>
+
+      <div class="stream-bar" id="stream-stats">
+        <span class="badge" id="active-item-badge">Нет активного файла</span>
+        <span class="stat-mono" id="stat-speed"></span>
+        <span class="stat-mono" id="stat-elements"></span>
       </div>
 
       <div class="stage-canvas checker-bg" id="stage-canvas">
@@ -250,7 +250,7 @@
             Сохранять также сырой вывод (.txt)
           </label>
           <label class="checkbox-label">
-            <input type="checkbox" id="set-auto-start" checked />
+            <input type="checkbox" id="set-auto-start" />
             Автоматически запускать очередь при добавлении файлов
           </label>
         </div>

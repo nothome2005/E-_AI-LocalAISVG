@@ -10,7 +10,13 @@ from tempfile import TemporaryDirectory
 from typing import Any, Callable, TYPE_CHECKING
 
 from .config import MODEL_LOCAL_DIR, MODEL_REPO_ID
-from .svg_utils import build_live_preview_svg, extract_valid_svg, prepare_input_image
+from .svg_utils import (
+    apply_content_viewbox,
+    build_live_preview_svg,
+    compute_content_box,
+    extract_valid_svg,
+    prepare_input_image,
+)
 
 if TYPE_CHECKING:
     import torch
@@ -309,6 +315,7 @@ class UnlimitedSVGEngine:
                     prepared,
                     target_size=base_size,
                 )
+                content_box = compute_content_box(orig_w, orig_h, base_size)
 
                 streamer = TextIteratorStreamer(
                     self.tokenizer,
@@ -379,6 +386,9 @@ class UnlimitedSVGEngine:
                         last_preview_time = now
                         partial_raw = "".join(collected)
                         elapsed = now - t_start
+                        preview = build_live_preview_svg(partial_raw)
+                        if preview:
+                            preview = apply_content_viewbox(preview, content_box)
                         on_chunk(
                             {
                                 "delta": text_piece,
@@ -386,7 +396,7 @@ class UnlimitedSVGEngine:
                                 "chunks": token_chunks,
                                 "elapsed_s": round(elapsed, 2),
                                 "cps": round(len(partial_raw) / max(elapsed, 0.01), 1),
-                                "preview_svg": build_live_preview_svg(partial_raw),
+                                "preview_svg": preview,
                                 "partial_tail": partial_raw[-1200:],
                             }
                         )
@@ -400,7 +410,7 @@ class UnlimitedSVGEngine:
                     raise infer_result["error"]
 
                 raw_output = infer_result["raw"] or "".join(collected)
-                svg = extract_valid_svg(raw_output)
+                svg = apply_content_viewbox(extract_valid_svg(raw_output), content_box)
                 elapsed_total = round(time.perf_counter() - t_start, 2)
 
                 return {

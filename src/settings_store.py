@@ -19,7 +19,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "output_dir": str(OUTPUTS_DIR),
     "save_alongside_source": False,
     "save_raw_txt": False,
-    "auto_start_queue": True,
+    "auto_start_queue": False,
     "auto_load_model": True,
 }
 

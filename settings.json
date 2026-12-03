@@ -1,13 +1,13 @@
 {
   "theme": "obsidian",
-  "temperature": 0,
+  "temperature": 0.2,
   "max_new_tokens": 30000,
   "repetition_penalty": 1,
-  "base_size": 2048,
+  "base_size": 1024,
   "device": "auto",
   "output_dir": "E:\\_AI\\LocalAISVG\\outputs",
   "save_alongside_source": false,
   "save_raw_txt": false,
-  "auto_start_queue": true,
+  "auto_start_queue": false,
   "auto_load_model": true
 }

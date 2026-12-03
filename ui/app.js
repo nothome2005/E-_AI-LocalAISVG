@@ -263,8 +263,9 @@
     $("compare-svg-wrap").innerHTML = svgText || "";
     $("svg-preview-only").innerHTML = html;
 
-    // Ensure SVGs scale cleanly inside containers
+    // Ensure SVGs scale cleanly and match original image aspect ratio 1:1
     document.querySelectorAll("#svg-preview-split svg, #compare-svg-wrap svg, #svg-preview-only svg").forEach((svg) => {
+      svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
       svg.style.width = "100%";
       svg.style.height = "100%";
     });
@@ -444,7 +445,7 @@
     $("set-output-dir").value = s.output_dir ?? "";
     $("set-alongside").checked = Boolean(s.save_alongside_source);
     $("set-save-txt").checked = Boolean(s.save_raw_txt);
-    $("set-auto-start").checked = s.auto_start_queue !== false;
+    $("set-auto-start").checked = s.auto_start_queue === true;
     $("settings-modal").classList.remove("hidden");
   }
 

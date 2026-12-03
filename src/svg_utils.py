@@ -36,6 +36,32 @@ def flatten_alpha(image: Image.Image) -> Image.Image:
     return white
 
 
+def compute_content_box(orig_w: int, orig_h: int, target_size: int) -> tuple[int, int, int, int]:
+    """Compute (x, y, w, h) of the image inside ImageOps.pad(target_size, target_size)."""
+    if orig_w <= 0 or orig_h <= 0:
+        return (0, 0, target_size, target_size)
+    scale = target_size / max(orig_w, orig_h)
+    new_w = max(1, round(orig_w * scale))
+    new_h = max(1, round(orig_h * scale))
+    pad_x = (target_size - new_w) // 2
+    pad_y = (target_size - new_h) // 2
+    return (pad_x, pad_y, new_w, new_h)
+
+
+def apply_content_viewbox(svg_text: str, box: tuple[int, int, int, int]) -> str:
+    """Update <svg> width/height/viewBox to match the actual image content box."""
+    x, y, w, h = box
+
+    def _repl(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        tag = re.sub(r'\s+width="[^"]*"', "", tag)
+        tag = re.sub(r'\s+height="[^"]*"', "", tag)
+        tag = re.sub(r'\s+viewBox="[^"]*"', "", tag)
+        return tag[:-1] + f' width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">'
+
+    return re.sub(r"<svg\b[^>]*>", _repl, svg_text, count=1)
+
+
 def prepare_input_image(
     source_path: Path,
     dest_path: Path,
