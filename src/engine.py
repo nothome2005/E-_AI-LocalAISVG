@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import gc
+import json
 import threading
 import time
 from pathlib import Path
@@ -420,3 +422,128 @@ class UnlimitedSVGEngine:
                     "orig_width": orig_w,
                     "orig_height": orig_h,
                 }
+
+    @staticmethod
+    def check_vllm_server(vllm_url: str) -> dict[str, Any]:
+        """Check if an OpenAI-compatible vLLM server is reachable."""
+        import requests
+
+        base = vllm_url.rstrip("/")
+        try:
+            resp = requests.get(f"{base}/models", timeout=2.5)
+            resp.raise_for_status()
+            data = resp.json()
+            models = [m.get("id") for m in data.get("data", []) if isinstance(m, dict)]
+            return {"ok": True, "models": models}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def generate_svg_vllm(
+        self,
+        image_path: Path,
+        *,
+        vllm_url: str = "http://127.0.0.1:10000/v1",
+        vllm_model: str = "Unlimited-SVG",
+        temperature: float = 0.0,
+        max_new_tokens: int = 30000,
+        repetition_penalty: float = 1.0,
+        base_size: int = 2048,
+        cancel_event: threading.Event | None = None,
+        on_chunk: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Stream SVG generation from a local/WSL2 vLLM OpenAI-compatible server."""
+        import requests
+
+        cancel = cancel_event or threading.Event()
+        t_start = time.perf_counter()
+        base = vllm_url.rstrip("/")
+
+        with TemporaryDirectory() as tmp_dir:
+            prepared = Path(tmp_dir) / "input.png"
+            orig_w, orig_h = prepare_input_image(
+                image_path,
+                prepared,
+                target_size=base_size,
+            )
+            content_box = compute_content_box(orig_w, orig_h, base_size)
+            b64 = base64.b64encode(prepared.read_bytes()).decode("ascii")
+            data_url = f"data:image/png;base64,{b64}"
+
+        payload: dict[str, Any] = {
+            "model": vllm_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                        {"type": "text", "text": "<image> SVG:"},
+                    ],
+                }
+            ],
+            "temperature": float(temperature),
+            "top_p": 1,
+            "max_tokens": int(max_new_tokens),
+            "stream": True,
+            "top_k": 0 if float(temperature) == 0.0 else -1,
+            "repetition_penalty": float(repetition_penalty),
+        }
+
+        collected: list[str] = []
+        token_chunks = 0
+        last_preview_time = 0.0
+
+        with requests.post(
+            f"{base}/chat/completions",
+            json=payload,
+            stream=True,
+            timeout=(5, 600),
+        ) as resp:
+            resp.raise_for_status()
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if cancel.is_set():
+                    raise InterruptedError("Generation cancelled by user.")
+                if not raw_line or not raw_line.startswith("data:"):
+                    continue
+                data_str = raw_line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    evt = json.loads(data_str)
+                    choices = evt.get("choices") or []
+                    delta_text = choices[0].get("delta", {}).get("content") or "" if choices else ""
+                except Exception:
+                    delta_text = ""
+
+                if delta_text:
+                    collected.append(delta_text)
+                    token_chunks += 1
+                    now = time.perf_counter()
+                    if on_chunk and (now - last_preview_time >= 0.25 or "</svg>" in delta_text):
+                        last_preview_time = now
+                        partial_raw = "".join(collected)
+                        elapsed = now - t_start
+                        preview = build_live_preview_svg(partial_raw)
+                        if preview:
+                            preview = apply_content_viewbox(preview, content_box)
+                        on_chunk(
+                            {
+                                "delta": delta_text,
+                                "raw_length": len(partial_raw),
+                                "chunks": token_chunks,
+                                "elapsed_s": round(elapsed, 2),
+                                "cps": round(len(partial_raw) / max(elapsed, 0.01), 1),
+                                "preview_svg": preview,
+                                "partial_tail": partial_raw[-1200:],
+                            }
+                        )
+
+        raw_output = "".join(collected)
+        svg = apply_content_viewbox(extract_valid_svg(raw_output), content_box)
+        elapsed_total = round(time.perf_counter() - t_start, 2)
+        return {
+            "svg": svg,
+            "raw": raw_output,
+            "elapsed_s": elapsed_total,
+            "orig_width": orig_w,
+            "orig_height": orig_h,
+        }

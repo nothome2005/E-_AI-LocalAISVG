@@ -219,9 +219,10 @@ class QueueManager:
                 continue
 
             settings = load_settings()
+            backend = settings.get("backend", "transformers")
 
-            # Auto-load model if needed
-            if self.engine.status != "ready":
+            # Auto-load local model only when using transformers backend
+            if backend != "vllm" and self.engine.status != "ready":
                 try:
                     self._broadcast("model_status", self.engine.get_status())
                     self.engine.load_model(
@@ -243,7 +244,7 @@ class QueueManager:
                 item.error = None
                 self.active_item_id = item.id
             self._broadcast("queue_update", self.get_snapshot())
-            self.log(f"Vectorizing {item.filename}...")
+            self.log(f"Vectorizing {item.filename} ({backend})...")
 
             def _on_chunk(chunk_data: dict[str, Any]) -> None:
                 self._broadcast(
@@ -252,15 +253,28 @@ class QueueManager:
                 )
 
             try:
-                result = self.engine.generate_svg_streaming(
-                    Path(item.source_path),
-                    temperature=float(settings.get("temperature", 0.0)),
-                    max_new_tokens=int(settings.get("max_new_tokens", 30000)),
-                    repetition_penalty=float(settings.get("repetition_penalty", 1.0)),
-                    base_size=int(settings.get("base_size", 2048)),
-                    cancel_event=self._cancel_current_event,
-                    on_chunk=_on_chunk,
-                )
+                if backend == "vllm":
+                    result = self.engine.generate_svg_vllm(
+                        Path(item.source_path),
+                        vllm_url=settings.get("vllm_url", "http://127.0.0.1:10000/v1"),
+                        vllm_model=settings.get("vllm_model", "Unlimited-SVG"),
+                        temperature=float(settings.get("temperature", 0.0)),
+                        max_new_tokens=int(settings.get("max_new_tokens", 30000)),
+                        repetition_penalty=float(settings.get("repetition_penalty", 1.0)),
+                        base_size=int(settings.get("base_size", 2048)),
+                        cancel_event=self._cancel_current_event,
+                        on_chunk=_on_chunk,
+                    )
+                else:
+                    result = self.engine.generate_svg_streaming(
+                        Path(item.source_path),
+                        temperature=float(settings.get("temperature", 0.0)),
+                        max_new_tokens=int(settings.get("max_new_tokens", 30000)),
+                        repetition_penalty=float(settings.get("repetition_penalty", 1.0)),
+                        base_size=int(settings.get("base_size", 2048)),
+                        cancel_event=self._cancel_current_event,
+                        on_chunk=_on_chunk,
+                    )
 
                 svg_text = result["svg"]
                 out_path = self._resolve_output_path(item, settings)

@@ -67,7 +67,12 @@ async def _on_startup() -> None:
     asyncio.create_task(_telemetry_loop())
 
     settings = load_settings()
-    if settings.get("auto_load_model", True) and engine.is_model_downloaded() and engine.status == "unloaded":
+    if (
+        settings.get("backend", "transformers") == "transformers"
+        and settings.get("auto_load_model", True)
+        and engine.is_model_downloaded()
+        and engine.status == "unloaded"
+    ):
         def _bg_preload() -> None:
             try:
                 broadcast_sync("model_status", {**engine.get_status(), "status": "loading"})
@@ -136,6 +141,12 @@ async def api_update_settings(updates: dict[str, Any]) -> dict[str, Any]:
     updated = save_settings(updates)
     broadcast_sync("settings_update", updated)
     return updated
+
+
+@app.get("/api/vllm/check")
+async def api_vllm_check(url: str | None = None) -> dict[str, Any]:
+    target = url or load_settings().get("vllm_url", "http://127.0.0.1:10000/v1")
+    return await asyncio.to_thread(engine.check_vllm_server, target)
 
 
 @app.post("/api/model/load")
@@ -347,17 +358,29 @@ async def api_v1_vectorize(
             raise HTTPException(status_code=400, detail="Provide either JSON {path} or multipart 'file'.")
 
         settings = load_settings()
-        if engine.status != "ready":
-            await asyncio.to_thread(engine.load_model, settings.get("device", "auto"), queue_manager.log)
+        if settings.get("backend", "transformers") == "vllm":
+            result = await asyncio.to_thread(
+                engine.generate_svg_vllm,
+                src_path,
+                vllm_url=settings.get("vllm_url", "http://127.0.0.1:10000/v1"),
+                vllm_model=settings.get("vllm_model", "Unlimited-SVG"),
+                temperature=t_val,
+                max_new_tokens=m_tok,
+                repetition_penalty=rep_p,
+                base_size=b_size,
+            )
+        else:
+            if engine.status != "ready":
+                await asyncio.to_thread(engine.load_model, settings.get("device", "auto"), queue_manager.log)
 
-        result = await asyncio.to_thread(
-            engine.generate_svg_streaming,
-            src_path,
-            temperature=t_val,
-            max_new_tokens=m_tok,
-            repetition_penalty=rep_p,
-            base_size=b_size,
-        )
+            result = await asyncio.to_thread(
+                engine.generate_svg_streaming,
+                src_path,
+                temperature=t_val,
+                max_new_tokens=m_tok,
+                repetition_penalty=rep_p,
+                base_size=b_size,
+            )
         svg = result["svg"]
         if raw:
             return Response(content=svg, media_type="image/svg+xml")

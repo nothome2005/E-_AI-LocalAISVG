@@ -199,6 +199,29 @@
         <button id="btn-close-settings" class="btn btn-xs btn-ghost">✕</button>
       </div>
       <div class="modal-body">
+        <div class="setting-row two-col">
+          <div>
+            <label data-i18n="set_backend_label">Inference Backend</label>
+            <select id="set-backend">
+              <option value="transformers" data-i18n="backend_tf">Local GPU (Transformers)</option>
+              <option value="vllm" data-i18n="backend_vllm">vLLM Server (WSL2 / Linux — Fast)</option>
+            </select>
+          </div>
+          <div>
+            <label data-i18n="set_vllm_model">vLLM Model Name</label>
+            <input type="text" id="set-vllm-model" value="Unlimited-SVG" />
+          </div>
+        </div>
+
+        <div class="setting-row" id="vllm-url-row">
+          <label data-i18n="set_vllm_url">vLLM Endpoint URL</label>
+          <div class="path-row">
+            <input type="text" id="set-vllm-url" value="http://127.0.0.1:10000/v1" />
+            <button id="btn-test-vllm" class="btn btn-sm btn-secondary" data-i18n="btn_test_vllm">Test</button>
+          </div>
+          <small id="vllm-test-status" style="color:var(--text-muted);font-size:11px;"></small>
+        </div>
+
         <div class="setting-row">
           <label><span data-i18n="set_temp_label">Temperature</span>: <strong id="lbl-temp">0.0</strong></label>
           <div class="presets">
