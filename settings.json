@@ -1,4 +1,5 @@
 {
+  "language": "en",
   "theme": "obsidian",
   "temperature": 0.2,
   "max_new_tokens": 30000,

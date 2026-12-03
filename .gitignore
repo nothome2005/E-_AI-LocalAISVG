@@ -1,3 +1,7 @@
+# Local agent instructions (never push to GitHub)
+AGENTS.md
+agents.md
+
 # Local environments & caches (keep all deps strictly local, never commit)
 .venv/
 .venv*/

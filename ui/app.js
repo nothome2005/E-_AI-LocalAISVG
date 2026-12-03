@@ -1,22 +1,219 @@
 (() => {
   "use strict";
 
+  const I18N = {
+    en: {
+      drop_overlay_title: "Drop files or folders here",
+      drop_overlay_sub: "Supports PNG, JPG, WebP, BMP, TIFF and entire image folders",
+      brand_sub: "Local AI Raster → Vector Engine",
+      btn_unload: "Unload",
+      btn_unload_title: "Unload from VRAM",
+      gpu_pill_title: "Real-time GPU and VRAM usage",
+      theme_title: "UI Theme",
+      btn_open_outputs: "📁 SVG Folder",
+      btn_open_outputs_title: "Open SVG output folder",
+      btn_settings: "⚙ Settings",
+      btn_settings_title: "Generation settings",
+      dropzone_title: "Drag & Drop images or folder",
+      dropzone_sub: "Drag & Drop • Batch queue",
+      btn_pick_files: "+ Images",
+      btn_pick_folder: "+ Folder (pack)",
+      btn_start: "▶ Start",
+      btn_start_title: "Start / Resume queue",
+      btn_pause: "⏸ Pause",
+      btn_pause_title: "Pause",
+      btn_stop: "⏹ Stop",
+      btn_stop_title: "Stop current generation",
+      btn_clear_title: "Clear completed",
+      queue_empty: "Queue is empty.<br/>Drop images or select a folder.",
+      tab_split: "Split",
+      tab_compare: "Slider",
+      tab_svg: "SVG Only",
+      tab_code: "SVG Code",
+      btn_checker_title: "Transparency checkerboard",
+      btn_zoom_out_title: "Zoom out",
+      btn_zoom_in_title: "Zoom in",
+      btn_zoom_fit: "Reset",
+      btn_zoom_fit_title: "Reset zoom",
+      btn_copy_svg: "📋 Copy SVG",
+      btn_copied: "✓ Copied",
+      btn_save_svg: "💾 Download",
+      empty_title: "Ready to vectorize",
+      empty_desc: "Drop a PNG, JPG, logo, diagram, UI screenshot, or an entire folder.<br/><strong>baidu/Unlimited-SVG</strong> runs 100% locally on your GPU.",
+      pane_original: "Original (Raster)",
+      pane_svg: "SVG Result",
+      log_title: "Event Console",
+      log_ready: "Ready",
+      settings_title: "Unlimited-SVG Settings",
+      set_temp_label: "Temperature",
+      preset_exact: "0.0 (CAD / Logo / Exact)",
+      preset_balanced: "0.2 (Balanced)",
+      preset_photo: "0.6 (Photo / Art)",
+      set_res_label: "Input Resolution",
+      res_2048: "2048 × 2048 (Max detail)",
+      res_1024: "1024 × 1024 (Faster)",
+      set_device_label: "Device",
+      dev_auto: "Auto (CUDA GPU)",
+      dev_cuda: "CUDA GPU Only",
+      dev_cpu: "CPU Only (slow)",
+      set_max_tokens: "Max Tokens",
+      set_output_dir: "SVG Output Folder",
+      btn_browse: "Browse...",
+      chk_alongside: "Save .svg alongside source image",
+      chk_save_txt: "Also save raw output (.txt)",
+      chk_auto_start: "Auto-start queue when files are added",
+      btn_save_settings: "Save Settings",
+      model_ready: "Ready",
+      model_downloading: "Downloading model...",
+      model_loading: "Loading into GPU...",
+      model_error: "Model error",
+      model_retry: "Retry",
+      model_unloaded_local: "Unloaded (local)",
+      model_not_downloaded: "Not downloaded",
+      model_load_gpu: "Load GPU",
+      model_dl_load: "Download & Load",
+      queue_counts: "Queue: {total} ({done} done)",
+      no_active_file: "No active file",
+      waiting_gen: "Waiting for generation...",
+      st_queued: "Queued",
+      st_running: "Running",
+      st_done: "Done",
+      st_error: "Error",
+      st_cancelled: "Cancelled",
+      act_up: "Move up",
+      act_down: "Move down",
+      act_retry: "Retry",
+      act_del: "Remove",
+    },
+    ru: {
+      drop_overlay_title: "Отпустите файлы или папки сюда",
+      drop_overlay_sub: "Поддерживаются PNG, JPG, WebP, BMP, TIFF и целые папки с картинками",
+      brand_sub: "Local AI Raster → Vector Engine",
+      btn_unload: "Выгрузить",
+      btn_unload_title: "Выгрузить из VRAM",
+      gpu_pill_title: "Использование видеокарты и памяти в реальном времени",
+      theme_title: "Выбор темы интерфейса",
+      btn_open_outputs: "📁 Папка SVG",
+      btn_open_outputs_title: "Открыть папку с готовыми SVG",
+      btn_settings: "⚙ Настройки",
+      btn_settings_title: "Настройки генерации",
+      dropzone_title: "Перетащите картинки или папку",
+      dropzone_sub: "Drag & Drop • Пакетная загрузка",
+      btn_pick_files: "+ Картинки",
+      btn_pick_folder: "+ Папка (пак)",
+      btn_start: "▶ Старт",
+      btn_start_title: "Запустить / Продолжить очередь",
+      btn_pause: "⏸ Пауза",
+      btn_pause_title: "Пауза",
+      btn_stop: "⏹ Стоп",
+      btn_stop_title: "Остановить текущую генерацию",
+      btn_clear_title: "Очистить завершённые",
+      queue_empty: "Очередь пуста.<br/>Перетащите изображения или выберите папку.",
+      tab_split: "Сплит",
+      tab_compare: "Слайдер",
+      tab_svg: "Только SVG",
+      tab_code: "SVG Код",
+      btn_checker_title: "Шахматный фон прозрачности",
+      btn_zoom_out_title: "Уменьшить",
+      btn_zoom_in_title: "Увеличить",
+      btn_zoom_fit: "Сброс",
+      btn_zoom_fit_title: "Сбросить масштаб",
+      btn_copy_svg: "📋 Копировать SVG",
+      btn_copied: "✓ Скопировано",
+      btn_save_svg: "💾 Скачать",
+      empty_title: "Готово к векторизации",
+      empty_desc: "Перетащите PNG, JPG, логотип, схему, UI-скриншот или целую папку.<br/>Модель <strong>baidu/Unlimited-SVG</strong> работает 100% локально на вашей видеокарте.",
+      pane_original: "Оригинал (Растр)",
+      pane_svg: "SVG Результат",
+      log_title: "Консоль событий",
+      log_ready: "Готов к работе",
+      settings_title: "Настройки Unlimited-SVG",
+      set_temp_label: "Температура (Temperature)",
+      preset_exact: "0.0 (CAD / Лого / Точно)",
+      preset_balanced: "0.2 (Баланс)",
+      preset_photo: "0.6 (Фото / Арт)",
+      set_res_label: "Разрешение входа",
+      res_2048: "2048 × 2048 (Макс. детализация)",
+      res_1024: "1024 × 1024 (Быстрее)",
+      set_device_label: "Устройство (Device)",
+      dev_auto: "Auto (CUDA GPU)",
+      dev_cuda: "Только CUDA GPU",
+      dev_cpu: "Только CPU (медленно)",
+      set_max_tokens: "Максимум токенов",
+      set_output_dir: "Папка сохранения SVG",
+      btn_browse: "Выбрать...",
+      chk_alongside: "Сохранять .svg рядом с исходным файлом",
+      chk_save_txt: "Сохранять также сырой вывод (.txt)",
+      chk_auto_start: "Автоматически запускать очередь при добавлении файлов",
+      btn_save_settings: "Сохранить настройки",
+      model_ready: "Готова",
+      model_downloading: "Скачивание модели...",
+      model_loading: "Загрузка в GPU...",
+      model_error: "Ошибка модели",
+      model_retry: "Повторить",
+      model_unloaded_local: "Не загружена (локально)",
+      model_not_downloaded: "Не скачана",
+      model_load_gpu: "Загрузить GPU",
+      model_dl_load: "Скачать и загрузить",
+      queue_counts: "Очередь: {total} (готово {done})",
+      no_active_file: "Нет активного файла",
+      waiting_gen: "Ожидание генерации...",
+      st_queued: "В очереди",
+      st_running: "Генерация",
+      st_done: "Готово",
+      st_error: "Ошибка",
+      st_cancelled: "Отменено",
+      act_up: "Вверх",
+      act_down: "Вниз",
+      act_retry: "Повторить",
+      act_del: "Удалить",
+    },
+  };
+
   const state = {
+    lang: "en",
     selectedId: null,
     activeId: null,
-    viewMode: "split", // split | compare | svg | code
+    viewMode: "split",
     zoom: 1,
     panX: 0,
     panY: 0,
-    svgCache: new Map(), // item_id -> svg string
+    svgCache: new Map(),
     liveSvg: null,
     liveCode: "",
+    modelStatus: null,
     queue: { paused: false, active_item_id: null, items: [], counts: {} },
     settings: {},
     ws: null,
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function t(key) {
+    return (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
+  }
+
+  function applyLanguage(lang) {
+    state.lang = I18N[lang] ? lang : "en";
+    document.documentElement.setAttribute("lang", state.lang);
+    $("lang-select").value = state.lang;
+
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      const val = t(key);
+      if (val.includes("<")) el.innerHTML = val;
+      else el.textContent = val;
+    });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
+    });
+
+    if (!$("log-body").children.length) {
+      $("log-last-msg").textContent = t("log_ready");
+    }
+    if (state.modelStatus) renderModelStatus(state.modelStatus);
+    renderQueue(state.queue);
+  }
 
   // --- API Helpers ---
   async function api(path, opts = {}) {
@@ -33,7 +230,7 @@
     });
   }
 
-  // --- Theme ---
+  // --- Theme & Language ---
   function applyTheme(theme) {
     document.documentElement.setAttribute("data-theme", theme || "obsidian");
     $("theme-select").value = theme || "obsidian";
@@ -45,8 +242,15 @@
     await postJson("/api/settings", { theme });
   });
 
+  $("lang-select").addEventListener("change", async (e) => {
+    const language = e.target.value;
+    applyLanguage(language);
+    await postJson("/api/settings", { language });
+  });
+
   // --- Model & GPU Telemetry ---
   function renderModelStatus(m) {
+    state.modelStatus = m;
     const dot = $("model-dot");
     const txt = $("model-status-text");
     const btnLoad = $("btn-load-model");
@@ -55,41 +259,41 @@
     dot.className = "dot";
     if (m.status === "ready") {
       dot.classList.add("ready");
-      txt.textContent = `Готова (${m.device.toUpperCase()} ${m.dtype})`;
+      txt.textContent = `${t("model_ready")} (${m.device.toUpperCase()} ${m.dtype})`;
       btnLoad.classList.add("hidden");
       btnUnload.classList.remove("hidden");
     } else if (m.status === "loading" || m.status === "downloading") {
       dot.classList.add("loading");
-      txt.textContent = m.status === "downloading" ? "Скачивание модели..." : "Загрузка в GPU...";
+      txt.textContent = m.status === "downloading" ? t("model_downloading") : t("model_loading");
       btnLoad.classList.add("hidden");
       btnUnload.classList.add("hidden");
     } else if (m.status === "error") {
       dot.classList.add("error");
-      txt.textContent = "Ошибка модели";
-      btnLoad.textContent = "Повторить";
+      txt.textContent = t("model_error");
+      btnLoad.textContent = t("model_retry");
       btnLoad.classList.remove("hidden");
       btnUnload.classList.add("hidden");
     } else {
-      txt.textContent = m.downloaded ? "Не загружена (локально)" : "Не скачана";
-      btnLoad.textContent = m.downloaded ? "Загрузить GPU" : "Скачать и загрузить";
+      txt.textContent = m.downloaded ? t("model_unloaded_local") : t("model_not_downloaded");
+      btnLoad.textContent = m.downloaded ? t("model_load_gpu") : t("model_dl_load");
       btnLoad.classList.remove("hidden");
       btnUnload.classList.add("hidden");
     }
   }
 
-  function renderTelemetry(t) {
-    if (!t) return;
-    $("gpu-name").textContent = t.gpu_name || "CPU";
-    if (t.vram_total_mb > 0) {
-      const usedGb = (t.vram_used_mb / 1024).toFixed(1);
-      const totalGb = (t.vram_total_mb / 1024).toFixed(1);
-      const pct = Math.min(100, Math.round((t.vram_used_mb / t.vram_total_mb) * 100));
+  function renderTelemetry(tData) {
+    if (!tData) return;
+    $("gpu-name").textContent = tData.gpu_name || "CPU";
+    if (tData.vram_total_mb > 0) {
+      const usedGb = (tData.vram_used_mb / 1024).toFixed(1);
+      const totalGb = (tData.vram_total_mb / 1024).toFixed(1);
+      const pct = Math.min(100, Math.round((tData.vram_used_mb / tData.vram_total_mb) * 100));
       $("vram-bar").style.width = `${pct}%`;
-      const temp = t.temp_c !== null && t.temp_c !== undefined ? ` • ${t.temp_c}°C` : "";
-      $("gpu-metrics").textContent = `VRAM ${usedGb}/${totalGb} GB • GPU ${t.gpu_util}%${temp}`;
+      const temp = tData.temp_c !== null && tData.temp_c !== undefined ? ` • ${tData.temp_c}°C` : "";
+      $("gpu-metrics").textContent = `VRAM ${usedGb}/${totalGb} GB • GPU ${tData.gpu_util}%${temp}`;
     } else {
       $("vram-bar").style.width = "0%";
-      $("gpu-metrics").textContent = `CPU ${t.cpu_percent}% • RAM ${t.ram_used_gb}/${t.ram_total_gb} GB`;
+      $("gpu-metrics").textContent = `CPU ${tData.cpu_percent}% • RAM ${tData.ram_used_gb}/${tData.ram_total_gb} GB`;
     }
   }
 
@@ -118,7 +322,9 @@
     state.activeId = q.active_item_id;
 
     const c = q.counts || {};
-    $("queue-counts").textContent = `Очередь: ${c.total || 0} (готово ${c.done || 0})`;
+    $("queue-counts").textContent = t("queue_counts")
+      .replace("{total}", c.total || 0)
+      .replace("{done}", c.done || 0);
 
     const hasRunning = (c.running || 0) > 0;
     $("btn-queue-cancel").classList.toggle("hidden", !hasRunning);
@@ -127,11 +333,11 @@
 
     const list = $("queue-list");
     if (!q.items || q.items.length === 0) {
-      list.innerHTML = `<div class="queue-empty">Очередь пуста.<br/>Перетащите изображения или выберите папку.</div>`;
+      list.innerHTML = `<div class="queue-empty">${t("queue_empty")}</div>`;
+      refreshStage();
       return;
     }
 
-    // Auto-select running or first item if nothing selected
     if (!state.selectedId || !q.items.some((i) => i.id === state.selectedId)) {
       state.selectedId = q.active_item_id || q.items[0].id;
     }
@@ -147,7 +353,7 @@
         metaParts.push(`${item.elapsed_s}s`);
         if (item.stats?.paths !== undefined) metaParts.push(`${item.stats.paths} paths`);
       } else if (item.status === "error" && item.error) {
-        metaParts.push(`<span title="${escapeHtml(item.error)}">ошибка</span>`);
+        metaParts.push(`<span title="${escapeHtml(item.error)}">${t("st_error")}</span>`);
       }
 
       el.innerHTML = `
@@ -157,10 +363,10 @@
           <div class="q-meta">${metaParts.join(" · ")}</div>
         </div>
         <div class="q-actions">
-          ${item.status !== "running" ? `<button class="btn btn-xs btn-ghost act-up" title="Вверх">↑</button>` : ""}
-          ${item.status !== "running" ? `<button class="btn btn-xs btn-ghost act-down" title="Вниз">↓</button>` : ""}
-          ${item.status === "error" || item.status === "cancelled" || item.status === "done" ? `<button class="btn btn-xs btn-ghost act-retry" title="Повторить">↻</button>` : ""}
-          <button class="btn btn-xs btn-ghost act-del" title="Удалить">✕</button>
+          ${item.status !== "running" ? `<button class="btn btn-xs btn-ghost act-up" title="${t("act_up")}">↑</button>` : ""}
+          ${item.status !== "running" ? `<button class="btn btn-xs btn-ghost act-down" title="${t("act_down")}">↓</button>` : ""}
+          ${item.status === "error" || item.status === "cancelled" || item.status === "done" ? `<button class="btn btn-xs btn-ghost act-retry" title="${t("act_retry")}">↻</button>` : ""}
+          <button class="btn btn-xs btn-ghost act-del" title="${t("act_del")}">✕</button>
         </div>
       `;
 
@@ -181,11 +387,11 @@
 
   function statusLabel(st) {
     const map = {
-      queued: "В очереди",
-      running: "Генерация",
-      done: "Готово",
-      error: "Ошибка",
-      cancelled: "Отменено",
+      queued: t("st_queued"),
+      running: t("st_running"),
+      done: t("st_done"),
+      error: t("st_error"),
+      cancelled: t("st_cancelled"),
     };
     return map[st] || st;
   }
@@ -207,7 +413,7 @@
     $("view-code").classList.toggle("hidden", !hasItem || state.viewMode !== "code");
 
     if (!item) {
-      $("active-item-badge").textContent = "Нет активного файла";
+      $("active-item-badge").textContent = t("no_active_file");
       $("btn-copy-svg").disabled = true;
       $("btn-save-svg").disabled = true;
       return;
@@ -257,13 +463,12 @@
   }
 
   function renderSvgIntoContainers(svgText, codeText) {
-    const placeholder = `<div style="color:var(--text-muted);font-size:12px;">Ожидание генерации...</div>`;
+    const placeholder = `<div style="color:var(--text-muted);font-size:12px;">${t("waiting_gen")}</div>`;
     const html = svgText || placeholder;
     $("svg-preview-split").innerHTML = html;
     $("compare-svg-wrap").innerHTML = svgText || "";
     $("svg-preview-only").innerHTML = html;
 
-    // Ensure SVGs scale cleanly and match original image aspect ratio 1:1
     document.querySelectorAll("#svg-preview-split svg, #compare-svg-wrap svg, #svg-preview-only svg").forEach((svg) => {
       svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
       svg.style.width = "100%";
@@ -287,9 +492,9 @@
 
   // --- Zoom & Pan ---
   function applyZoomTransform() {
-    const t = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+    const tStr = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
     document.querySelectorAll(".zoomable > img, .zoomable > svg, #compare-container").forEach((el) => {
-      el.style.transform = t;
+      el.style.transform = tStr;
     });
     $("zoom-label").textContent = `${Math.round(state.zoom * 100)}%`;
   }
@@ -346,9 +551,8 @@
     const svg = getCurrentSvg();
     if (!svg) return;
     await navigator.clipboard.writeText(svg);
-    const old = $("btn-copy-svg").textContent;
-    $("btn-copy-svg").textContent = "✓ Скопировано";
-    setTimeout(() => ($("btn-copy-svg").textContent = old), 1500);
+    $("btn-copy-svg").textContent = t("btn_copied");
+    setTimeout(() => ($("btn-copy-svg").textContent = t("btn_copy_svg")), 1500);
   });
 
   $("btn-save-svg").addEventListener("click", () => {
@@ -426,8 +630,6 @@
     $("drop-overlay").classList.add("hidden");
     $("dropzone").classList.remove("drag-over");
 
-    // In pywebview desktop mode, Python's DOMEventHandler receives full OS paths.
-    // Only use FormData upload when running in a plain browser (no pywebview API).
     if (!window.pywebview && e.dataTransfer?.files?.length) {
       await uploadFileList(e.dataTransfer.files);
     }
@@ -498,6 +700,7 @@
       } else if (type === "settings_update") {
         state.settings = data;
         applyTheme(data.theme);
+        if (data.language) applyLanguage(data.language);
       } else if (type === "log") {
         appendLog(data);
       } else if (type === "stream_chunk") {
@@ -537,6 +740,7 @@
     const initial = await api("/api/status");
     state.settings = initial.settings || {};
     applyTheme(state.settings.theme);
+    applyLanguage(state.settings.language || "en");
     renderModelStatus(initial.model);
     renderTelemetry(initial.telemetry);
     renderQueue(initial.queue);

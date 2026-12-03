@@ -10,6 +10,7 @@ from .config import OUTPUTS_DIR, SETTINGS_FILE
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
+    "language": "en",
     "theme": "obsidian",
     "temperature": 0.0,
     "max_new_tokens": 30000,
