@@ -71,15 +71,6 @@
       log_title: "Event Console",
       log_ready: "Ready",
       settings_title: "Unlimited-SVG Settings",
-      set_backend_label: "Inference Backend",
-      backend_tf: "Local GPU (Transformers)",
-      backend_vllm: "vLLM Server (WSL2 / Linux — Fast)",
-      set_vllm_model: "vLLM Model Name",
-      set_vllm_url: "vLLM Endpoint URL",
-      btn_start_vllm: "Launch WSL2",
-      btn_stop_vllm: "Stop",
-      btn_test_vllm: "Test",
-      vllm_active: "vLLM External",
       set_temp_label: "Temperature",
       preset_exact: "0.0 (CAD / Logo / Exact)",
       preset_balanced: "0.2 (Balanced)",
@@ -189,15 +180,6 @@
       log_title: "Консоль событий",
       log_ready: "Готов к работе",
       settings_title: "Настройки Unlimited-SVG",
-      set_backend_label: "Бэкенд инференса",
-      backend_tf: "Локальный GPU (Transformers)",
-      backend_vllm: "Сервер vLLM (WSL2 / Linux — Быстрый)",
-      set_vllm_model: "Имя модели в vLLM",
-      set_vllm_url: "URL сервера vLLM",
-      btn_start_vllm: "Запустить WSL2",
-      btn_stop_vllm: "Стоп",
-      btn_test_vllm: "Проверить",
-      vllm_active: "vLLM Внешний",
       set_temp_label: "Температура (Temperature)",
       preset_exact: "0.0 (CAD / Лого / Точно)",
       preset_balanced: "0.2 (Баланс)",
@@ -327,13 +309,6 @@
     const btnUnload = $("btn-unload-model");
 
     dot.className = "dot";
-    if ((state.settings?.backend || "transformers") === "vllm") {
-      dot.classList.add("ready");
-      txt.textContent = `${t("vllm_active")} (${state.settings.vllm_model || "Unlimited-SVG"})`;
-      btnLoad.classList.add("hidden");
-      btnUnload.classList.toggle("hidden", m.status !== "ready");
-      return;
-    }
     if (m.status === "ready") {
       dot.classList.add("ready");
       txt.textContent = `${t("model_ready")} (${m.device.toUpperCase()} ${m.dtype})`;
@@ -717,19 +692,8 @@
   });
 
   // --- Settings Modal ---
-  function toggleVllmFields() {
-    const isVllm = $("set-backend").value === "vllm";
-    $("vllm-url-row").classList.toggle("hidden", !isVllm);
-    $("set-vllm-model").parentElement.classList.toggle("hidden", !isVllm);
-  }
-
   function openSettings() {
     const s = state.settings;
-    $("set-backend").value = s.backend ?? "transformers";
-    $("set-vllm-url").value = s.vllm_url ?? "http://127.0.0.1:10000/v1";
-    $("set-vllm-model").value = s.vllm_model ?? "Unlimited-SVG";
-    $("vllm-test-status").textContent = "";
-    toggleVllmFields();
     $("set-temp").value = s.temperature ?? 0;
     $("lbl-temp").textContent = Number(s.temperature ?? 0).toFixed(2);
     $("set-base-size").value = String(s.base_size ?? 2048);
@@ -743,33 +707,6 @@
     $("settings-modal").classList.remove("hidden");
   }
 
-  $("set-backend").addEventListener("change", toggleVllmFields);
-  $("btn-start-vllm").addEventListener("click", async () => {
-    $("vllm-test-status").textContent = "Starting WSL2 vLLM (check Event Console)...";
-    try {
-      const m = $("set-vllm-url").value.match(/:(\d+)/);
-      const port = m ? parseInt(m[1], 10) : 10000;
-      await postJson(`/api/vllm/start?port=${port}`);
-    } catch (err) {
-      $("vllm-test-status").textContent = `Error: ${err.message}`;
-    }
-  });
-  $("btn-stop-vllm").addEventListener("click", async () => {
-    await postJson("/api/vllm/stop");
-    $("vllm-test-status").textContent = "Stopped";
-  });
-  $("btn-test-vllm").addEventListener("click", async () => {
-    const url = $("set-vllm-url").value.trim();
-    $("vllm-test-status").textContent = "...";
-    try {
-      const res = await api(`/api/vllm/check?url=${encodeURIComponent(url)}`);
-      $("vllm-test-status").textContent = res.ok
-        ? `OK (${(res.models || []).join(", ") || "connected"})`
-        : `Error: ${res.error}`;
-    } catch (err) {
-      $("vllm-test-status").textContent = `Error: ${err.message}`;
-    }
-  });
   $("btn-settings").addEventListener("click", openSettings);
   $("btn-close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
   $("set-temp").addEventListener("input", (e) => {
@@ -787,9 +724,6 @@
   });
   $("btn-save-settings").addEventListener("click", async () => {
     const updated = await postJson("/api/settings", {
-      backend: $("set-backend").value,
-      vllm_url: $("set-vllm-url").value.trim(),
-      vllm_model: $("set-vllm-model").value.trim() || "Unlimited-SVG",
       temperature: parseFloat($("set-temp").value),
       base_size: parseInt($("set-base-size").value, 10),
       device: $("set-device").value,
@@ -823,7 +757,6 @@
         state.settings = data;
         applyTheme(data.theme);
         if (data.language) applyLanguage(data.language);
-        if (state.modelStatus) renderModelStatus(state.modelStatus);
       } else if (type === "log") {
         appendLog(data);
       } else if (type === "stream_chunk") {

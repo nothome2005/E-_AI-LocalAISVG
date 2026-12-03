@@ -12,9 +12,6 @@ from .config import OUTPUTS_DIR, SETTINGS_FILE
 DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "en",
     "theme": "obsidian",
-    "backend": "transformers",  # "transformers" | "vllm"
-    "vllm_url": "http://127.0.0.1:10000/v1",
-    "vllm_model": "Unlimited-SVG",
     "temperature": 0.0,
     "max_new_tokens": 30000,
     "repetition_penalty": 1.0,

@@ -1,9 +1,6 @@
 {
   "language": "en",
   "theme": "obsidian",
-  "backend": "transformers",
-  "vllm_url": "http://127.0.0.1:10000/v1",
-  "vllm_model": "Unlimited-SVG",
   "temperature": 0.2,
   "max_new_tokens": 30000,
   "repetition_penalty": 1,
