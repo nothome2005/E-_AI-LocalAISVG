@@ -5,6 +5,7 @@ agents.md
 # Local environments & caches (keep all deps strictly local, never commit)
 .venv/
 .venv*/
+.venv-wsl-vllm/
 __pycache__/
 *.py[cod]
 *$py.class

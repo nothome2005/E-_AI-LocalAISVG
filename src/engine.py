@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import gc
 import json
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -50,6 +52,7 @@ class UnlimitedSVGEngine:
         self.dtype_used: str = ""
         self.status: str = "unloaded"  # unloaded | downloading | loading | ready | error
         self.last_error: str | None = None
+        self._wsl_proc: subprocess.Popen[str] | None = None
 
     def is_model_downloaded(self) -> bool:
         """Check if model weights exist in the local models/ directory."""
@@ -437,6 +440,70 @@ class UnlimitedSVGEngine:
             return {"ok": True, "models": models}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def start_vllm_wsl(
+        self,
+        port: int = 10000,
+        log_cb: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Launch scripts/start_vllm_wsl.sh inside WSL2 automatically in background."""
+        if self._wsl_proc is not None and self._wsl_proc.poll() is None:
+            return {"ok": True, "already_running": True}
+
+        from .config import APP_ROOT
+
+        # Unload Windows PyTorch model first so WSL2 has full GPU VRAM
+        if self.model is not None:
+            self.unload_model(log_cb=log_cb)
+
+        drive = APP_ROOT.drive.rstrip(":").lower()
+        rest = APP_ROOT.as_posix().split(":", 1)[-1]
+        wsl_root = f"/mnt/{drive}{rest}"
+        cmd = [
+            "wsl.exe",
+            "-e",
+            "bash",
+            "-lc",
+            f"cd '{wsl_root}' && PORT={int(port)} bash scripts/start_vllm_wsl.sh",
+        ]
+        kwargs: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+        if log_cb:
+            log_cb("Starting WSL2 vLLM server in background...")
+        proc = subprocess.Popen(cmd, **kwargs)
+        self._wsl_proc = proc
+
+        def _pump_logs() -> None:
+            if proc.stdout is None:
+                return
+            for line in proc.stdout:
+                txt = line.strip()
+                if txt and log_cb:
+                    log_cb(f"[vLLM] {txt}")
+
+        threading.Thread(target=_pump_logs, daemon=True).start()
+        return {"ok": True, "pid": proc.pid}
+
+    def stop_vllm_wsl(self, log_cb: Callable[[str], None] | None = None) -> dict[str, Any]:
+        """Stop the background WSL2 vLLM process if managed by this app."""
+        if self._wsl_proc is not None and self._wsl_proc.poll() is None:
+            self._wsl_proc.terminate()
+            try:
+                self._wsl_proc.wait(timeout=5)
+            except Exception:
+                self._wsl_proc.kill()
+        self._wsl_proc = None
+        if log_cb:
+            log_cb("Stopped WSL2 vLLM process.")
+        return {"ok": True}
 
     def generate_svg_vllm(
         self,

@@ -143,10 +143,27 @@ async def api_update_settings(updates: dict[str, Any]) -> dict[str, Any]:
     return updated
 
 
+@app.on_event("shutdown")
+async def _on_shutdown() -> None:
+    engine.stop_vllm_wsl()
+
+
 @app.get("/api/vllm/check")
 async def api_vllm_check(url: str | None = None) -> dict[str, Any]:
     target = url or load_settings().get("vllm_url", "http://127.0.0.1:10000/v1")
     return await asyncio.to_thread(engine.check_vllm_server, target)
+
+
+@app.post("/api/vllm/start")
+async def api_vllm_start(port: int = 10000) -> dict[str, Any]:
+    res = engine.start_vllm_wsl(port=port, log_cb=queue_manager.log)
+    broadcast_sync("model_status", engine.get_status())
+    return res
+
+
+@app.post("/api/vllm/stop")
+async def api_vllm_stop() -> dict[str, Any]:
+    return engine.stop_vllm_wsl(log_cb=queue_manager.log)
 
 
 @app.post("/api/model/load")

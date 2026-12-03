@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 MODEL_DIR="${MODEL_DIR:-$PROJECT_ROOT/models/Unlimited-SVG}"
-VENV_DIR="${VENV_DIR:-$HOME/.venv-svg-vllm}"
+VENV_DIR="${VENV_DIR:-$PROJECT_ROOT/.venv-wsl-vllm}"
 PORT="${PORT:-10000}"
 
 if ! command -v uv >/dev/null 2>&1; then

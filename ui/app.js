@@ -50,6 +50,8 @@
       backend_vllm: "vLLM Server (WSL2 / Linux — Fast)",
       set_vllm_model: "vLLM Model Name",
       set_vllm_url: "vLLM Endpoint URL",
+      btn_start_vllm: "Launch WSL2",
+      btn_stop_vllm: "Stop",
       btn_test_vllm: "Test",
       vllm_active: "vLLM External",
       set_temp_label: "Temperature",
@@ -140,6 +142,8 @@
       backend_vllm: "Сервер vLLM (WSL2 / Linux — Быстрый)",
       set_vllm_model: "Имя модели в vLLM",
       set_vllm_url: "URL сервера vLLM",
+      btn_start_vllm: "Запустить WSL2",
+      btn_stop_vllm: "Стоп",
       btn_test_vllm: "Проверить",
       vllm_active: "vLLM Внешний",
       set_temp_label: "Температура (Temperature)",
@@ -684,6 +688,20 @@
   }
 
   $("set-backend").addEventListener("change", toggleVllmFields);
+  $("btn-start-vllm").addEventListener("click", async () => {
+    $("vllm-test-status").textContent = "Starting WSL2 vLLM (check Event Console)...";
+    try {
+      const m = $("set-vllm-url").value.match(/:(\d+)/);
+      const port = m ? parseInt(m[1], 10) : 10000;
+      await postJson(`/api/vllm/start?port=${port}`);
+    } catch (err) {
+      $("vllm-test-status").textContent = `Error: ${err.message}`;
+    }
+  });
+  $("btn-stop-vllm").addEventListener("click", async () => {
+    await postJson("/api/vllm/stop");
+    $("vllm-test-status").textContent = "Stopped";
+  });
   $("btn-test-vllm").addEventListener("click", async () => {
     const url = $("set-vllm-url").value.trim();
     $("vllm-test-status").textContent = "...";
