@@ -20,6 +20,7 @@ from .engine import UnlimitedSVGEngine
 from .gpu_monitor import get_system_stats
 from .queue_manager import QueueManager
 from .settings_store import load_settings, save_settings
+from .svg_utils import count_svg_elements, is_supported_image
 
 
 ensure_directories()
@@ -85,6 +86,14 @@ class PathsPayload(BaseModel):
 
 class MovePayload(BaseModel):
     direction: int
+
+
+class VectorizePathPayload(BaseModel):
+    path: str
+    temperature: float = 0.0
+    max_new_tokens: int = 30000
+    repetition_penalty: float = 1.0
+    base_size: int = 2048
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -294,6 +303,61 @@ async def api_open_output_folder() -> dict[str, Any]:
     if os.name == "nt":
         os.startfile(str(folder))  # type: ignore[attr-defined]
     return {"ok": True, "path": str(folder)}
+
+
+@app.post("/api/v1/vectorize")
+async def api_v1_vectorize(
+    payload: VectorizePathPayload | None = None,
+    file: UploadFile | None = File(default=None),
+    raw: bool = False,
+    temperature: float = 0.0,
+    base_size: int = 2048,
+    max_new_tokens: int = 30000,
+) -> Any:
+    """Synchronous raster-to-SVG endpoint for external tools and AI agents."""
+    temp_file: Path | None = None
+    try:
+        if file is not None:
+            UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            temp_file = UPLOADS_DIR / f"api_{uuid.uuid4().hex[:8]}_{Path(file.filename or 'input.png').name}"
+            temp_file.write_bytes(await file.read())
+            src_path = temp_file
+            t_val, b_size, m_tok, rep_p = temperature, base_size, max_new_tokens, 1.0
+        elif payload is not None:
+            src_path = Path(payload.path)
+            if not is_supported_image(src_path):
+                raise HTTPException(status_code=400, detail=f"Unsupported or missing image: {payload.path}")
+            t_val = payload.temperature
+            b_size = payload.base_size
+            m_tok = payload.max_new_tokens
+            rep_p = payload.repetition_penalty
+        else:
+            raise HTTPException(status_code=400, detail="Provide either JSON {path} or multipart 'file'.")
+
+        settings = load_settings()
+        if engine.status != "ready":
+            await asyncio.to_thread(engine.load_model, settings.get("device", "auto"), queue_manager.log)
+
+        result = await asyncio.to_thread(
+            engine.generate_svg_streaming,
+            src_path,
+            temperature=t_val,
+            max_new_tokens=m_tok,
+            repetition_penalty=rep_p,
+            base_size=b_size,
+        )
+        svg = result["svg"]
+        if raw:
+            return Response(content=svg, media_type="image/svg+xml")
+        return {
+            "ok": True,
+            "svg": svg,
+            "elapsed_s": result["elapsed_s"],
+            "stats": count_svg_elements(svg),
+        }
+    finally:
+        if temp_file and temp_file.exists():
+            temp_file.unlink(missing_ok=True)
 
 
 @app.websocket("/ws")
