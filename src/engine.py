@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import gc
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -53,6 +54,7 @@ class UnlimitedSVGEngine:
         self.status: str = "unloaded"  # unloaded | downloading | loading | ready | error
         self.last_error: str | None = None
         self._wsl_proc: subprocess.Popen[str] | None = None
+        self._cg_decoder: Any = None
 
     def is_model_downloaded(self) -> bool:
         """Check if model weights exist in the local models/ directory."""
@@ -248,10 +250,30 @@ class UnlimitedSVGEngine:
                         model = model.cuda()
 
                 if use_cuda:
+                    from transformers.models.llama.modeling_llama import LlamaSdpaAttention
+
+                    for layer in model.model.layers:
+                        layer.self_attn.__class__ = LlamaSdpaAttention
+                    model.config._attn_implementation = "sdpa"
+
                     patched = self._apply_moe_fast_path(model)
                     torch.cuda.empty_cache()
-                    if log_cb and patched:
-                        log_cb(f"Optimized {patched} MoE layers for GPU inference.")
+
+                    # Capture CUDA Graph + Static KV Cache for ~100+ tok/s decode on Windows
+                    free_mb = torch.cuda.mem_get_info()[0] // (1024 * 1024)
+                    static_len = 16384 if free_mb > 2000 else 8192
+                    try:
+                        from .cudagraph_decoder import CudaGraphDecoder
+
+                        self._cg_decoder = CudaGraphDecoder(model, max_seq_len=static_len)
+                        if log_cb:
+                            log_cb(
+                                f"Optimized {patched} MoE layers + SDPA + CUDA Graph (ctx={static_len})."
+                            )
+                    except Exception as cg_exc:
+                        self._cg_decoder = None
+                        if log_cb:
+                            log_cb(f"Optimized {patched} MoE layers + SDPA (CUDA Graph skipped: {cg_exc}).")
 
                 self.model = model
                 self._orig_generate = model.generate
@@ -277,6 +299,7 @@ class UnlimitedSVGEngine:
             self.model = None
             self.tokenizer = None
             self._orig_generate = None
+            self._cg_decoder = None
             self.device_used = "unloaded"
             self.dtype_used = ""
             self.status = "unloaded"
@@ -322,33 +345,52 @@ class UnlimitedSVGEngine:
                 )
                 content_box = compute_content_box(orig_w, orig_h, base_size)
 
-                streamer = TextIteratorStreamer(
-                    self.tokenizer,
-                    skip_prompt=True,
-                    skip_special_tokens=True,
-                )
-
-                gen_kwargs_override: dict[str, Any] = {
-                    "max_new_tokens": int(max_new_tokens),
-                    "no_repeat_ngram_size": 0,
-                    "repetition_penalty": float(repetition_penalty),
-                    "streamer": streamer,
-                    "stopping_criteria": StoppingCriteriaList([_make_cancel_criteria(cancel)]),
-                }
-                if float(temperature) > 0.0:
-                    gen_kwargs_override["do_sample"] = True
-                    gen_kwargs_override["temperature"] = float(temperature)
-                else:
-                    gen_kwargs_override["do_sample"] = False
-
                 orig_generate = self._orig_generate
+                use_cg = self._cg_decoder is not None and float(repetition_penalty) == 1.0
+                if use_cg:
+                    tok_queue: queue.SimpleQueue[int | None] = queue.SimpleQueue()
 
-                def _wrapped_generate(*args: Any, **kwargs: Any) -> Any:
-                    kwargs.pop("temperature", None)
-                    kwargs.update(gen_kwargs_override)
-                    return orig_generate(*args, **kwargs)
+                    def _cg_wrapped_generate(*args: Any, **kwargs: Any) -> Any:
+                        input_ids = args[0] if args else kwargs.pop("input_ids")
+                        return self._cg_decoder.generate(
+                            input_ids,
+                            images=kwargs.get("images"),
+                            images_seq_mask=kwargs.get("images_seq_mask"),
+                            images_spatial_crop=kwargs.get("images_spatial_crop"),
+                            eos_token_id=kwargs.get("eos_token_id", self.tokenizer.eos_token_id),
+                            max_new_tokens=int(max_new_tokens),
+                            temperature=float(temperature),
+                            cancel_event=cancel,
+                            on_token=tok_queue.put,
+                        )
 
-                self.model.generate = _wrapped_generate
+                    self.model.generate = _cg_wrapped_generate
+                else:
+                    streamer = TextIteratorStreamer(
+                        self.tokenizer,
+                        skip_prompt=True,
+                        skip_special_tokens=True,
+                    )
+
+                    gen_kwargs_override: dict[str, Any] = {
+                        "max_new_tokens": int(max_new_tokens),
+                        "no_repeat_ngram_size": 0,
+                        "repetition_penalty": float(repetition_penalty),
+                        "streamer": streamer,
+                        "stopping_criteria": StoppingCriteriaList([_make_cancel_criteria(cancel)]),
+                    }
+                    if float(temperature) > 0.0:
+                        gen_kwargs_override["do_sample"] = True
+                        gen_kwargs_override["temperature"] = float(temperature)
+                    else:
+                        gen_kwargs_override["do_sample"] = False
+
+                    def _wrapped_generate(*args: Any, **kwargs: Any) -> Any:
+                        kwargs.pop("temperature", None)
+                        kwargs.update(gen_kwargs_override)
+                        return orig_generate(*args, **kwargs)
+
+                    self.model.generate = _wrapped_generate
 
                 infer_result: dict[str, Any] = {"raw": None, "error": None}
 
@@ -369,11 +411,13 @@ class UnlimitedSVGEngine:
                     except Exception as exc:
                         infer_result["error"] = exc
                     finally:
-                        # Ensure streamer unblocks if infer raises before generate
-                        try:
-                            streamer.end()
-                        except Exception:
-                            pass
+                        if use_cg:
+                            tok_queue.put(None)
+                        else:
+                            try:
+                                streamer.end()
+                            except Exception:
+                                pass
 
                 worker = threading.Thread(target=_run_infer, daemon=True)
                 worker.start()
@@ -382,29 +426,66 @@ class UnlimitedSVGEngine:
                 token_chunks = 0
                 last_preview_time = 0.0
 
-                for text_piece in streamer:
-                    if text_piece:
-                        collected.append(text_piece)
-                        token_chunks += 1
-                    now = time.perf_counter()
-                    if on_chunk and (now - last_preview_time >= 0.12 or "</svg>" in text_piece):
-                        last_preview_time = now
-                        partial_raw = "".join(collected)
-                        elapsed = now - t_start
-                        preview = build_live_preview_svg(partial_raw)
-                        if preview:
-                            preview = apply_content_viewbox(preview, content_box)
-                        on_chunk(
-                            {
-                                "delta": text_piece,
-                                "raw_length": len(partial_raw),
-                                "chunks": token_chunks,
-                                "elapsed_s": round(elapsed, 2),
-                                "cps": round(len(partial_raw) / max(elapsed, 0.01), 1),
-                                "preview_svg": preview,
-                                "partial_tail": partial_raw[-1200:],
-                            }
-                        )
+                if use_cg:
+                    pending_ids: list[int] = []
+                    eos_id = self.tokenizer.eos_token_id
+                    while True:
+                        tid = tok_queue.get()
+                        if tid is None:
+                            break
+                        if tid != eos_id:
+                            pending_ids.append(tid)
+                            token_chunks += 1
+                        now = time.perf_counter()
+                        if on_chunk and (now - last_preview_time >= 0.30 or tok_queue.empty() and token_chunks % 32 == 0):
+                            if pending_ids:
+                                piece = self.tokenizer.decode(pending_ids, skip_special_tokens=True)
+                                pending_ids.clear()
+                                if piece:
+                                    collected.append(piece)
+                            last_preview_time = now
+                            partial_raw = "".join(collected)
+                            elapsed = now - t_start
+                            preview = build_live_preview_svg(partial_raw)
+                            if preview:
+                                preview = apply_content_viewbox(preview, content_box)
+                            on_chunk(
+                                {
+                                    "delta": "",
+                                    "raw_length": len(partial_raw),
+                                    "chunks": token_chunks,
+                                    "elapsed_s": round(elapsed, 2),
+                                    "cps": round(len(partial_raw) / max(elapsed, 0.01), 1),
+                                    "preview_svg": preview,
+                                    "partial_tail": partial_raw[-1200:],
+                                }
+                            )
+                    if pending_ids:
+                        collected.append(self.tokenizer.decode(pending_ids, skip_special_tokens=True))
+                else:
+                    for text_piece in streamer:
+                        if text_piece:
+                            collected.append(text_piece)
+                            token_chunks += 1
+                        now = time.perf_counter()
+                        if on_chunk and (now - last_preview_time >= 0.30 or "</svg>" in text_piece):
+                            last_preview_time = now
+                            partial_raw = "".join(collected)
+                            elapsed = now - t_start
+                            preview = build_live_preview_svg(partial_raw)
+                            if preview:
+                                preview = apply_content_viewbox(preview, content_box)
+                            on_chunk(
+                                {
+                                    "delta": text_piece,
+                                    "raw_length": len(partial_raw),
+                                    "chunks": token_chunks,
+                                    "elapsed_s": round(elapsed, 2),
+                                    "cps": round(len(partial_raw) / max(elapsed, 0.01), 1),
+                                    "preview_svg": preview,
+                                    "partial_tail": partial_raw[-1200:],
+                                }
+                            )
 
                 worker.join()
                 self.model.generate = orig_generate
