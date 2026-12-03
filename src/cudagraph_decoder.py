@@ -1,9 +1,8 @@
-"""Static KV-Cache + CUDA Graph decode loop for DeepseekV2 / LlamaAttention on Windows."""
+"""Bucketed Static KV-Cache + CUDA Graph decode loop for DeepseekV2 / LlamaAttention."""
 
 from __future__ import annotations
 
 import threading
-import time
 from typing import Any, Callable
 
 import torch
@@ -12,9 +11,9 @@ from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
 
 class CudaGraphDecoder:
-    """Captures the 12-layer decode step in a CUDA Graph with static KV caches."""
+    """Captures bucketed decode steps (2K..32K) in CUDA Graphs sharing one KV cache."""
 
-    def __init__(self, model: Any, max_seq_len: int = 16384) -> None:
+    def __init__(self, model: Any, max_seq_len: int = 32768) -> None:
         self.model = model
         self.lm = model.model
         self.layers = self.lm.layers
@@ -32,7 +31,7 @@ class CudaGraphDecoder:
         all_pos = torch.arange(max_seq_len, device=self.device, dtype=torch.long).unsqueeze(0)
         self.cos_full, self.sin_full = attn0.rotary_emb(dummy, all_pos)
 
-        # Static KV caches + decode buffers
+        # Single shared static KV cache + decode buffers
         self.k_caches = [
             torch.zeros(1, self.n_kv_heads, max_seq_len, self.head_dim, device=self.device, dtype=self.dtype)
             for _ in range(self.n_layers)
@@ -47,15 +46,19 @@ class CudaGraphDecoder:
             (1, 1, 1, max_seq_len), -65504.0, device=self.device, dtype=self.dtype
         )
 
-        self.graph: torch.cuda.CUDAGraph | None = None
-        self.static_logits: torch.Tensor | None = None
-        self.static_argmax: torch.Tensor | None = None
-        self._capture_graph()
+        # Bucketed CUDA graphs so early tokens only attend over 2K/4K/8K instead of full 32K
+        self.buckets = [b for b in (2048, 4096, 8192, 16384, 32768) if b <= max_seq_len]
+        if not self.buckets or self.buckets[-1] != max_seq_len:
+            self.buckets.append(max_seq_len)
 
-    def _decode_step(self) -> tuple[torch.Tensor, torch.Tensor]:
+        self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]] = {}
+        self._capture_all_buckets()
+
+    def _decode_step(self, kv_len: int) -> tuple[torch.Tensor, torch.Tensor]:
         h = self.lm.embed_tokens(self.static_tok)
         cos = self.cos_full[:, self.static_cpos, :]
         sin = self.sin_full[:, self.static_cpos, :]
+        mask_slice = self.static_mask[:, :, :, :kv_len]
 
         for i, layer in enumerate(self.layers):
             residual = h
@@ -68,7 +71,10 @@ class CudaGraphDecoder:
             self.k_caches[i].index_copy_(2, self.static_cpos, k)
             self.v_caches[i].index_copy_(2, self.static_cpos, v)
             out = F.scaled_dot_product_attention(
-                q, self.k_caches[i], self.v_caches[i], attn_mask=self.static_mask
+                q,
+                self.k_caches[i][:, :, :kv_len, :],
+                self.v_caches[i][:, :, :kv_len, :],
+                attn_mask=mask_slice,
             )
             out = out.transpose(1, 2).reshape(1, 1, self.n_heads * self.head_dim)
             h = residual + attn.o_proj(out)
@@ -82,16 +88,23 @@ class CudaGraphDecoder:
         argmax_tok = logits.argmax(dim=-1, keepdim=True)  # [1, 1]
         return logits, argmax_tok
 
-    def _capture_graph(self) -> None:
+    def _capture_all_buckets(self) -> None:
         with torch.inference_mode():
-            for _ in range(3):
-                _ = self._decode_step()
-            torch.cuda.synchronize()
-            g = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(g):
-                self.static_logits, self.static_argmax = self._decode_step()
-            torch.cuda.synchronize()
-            self.graph = g
+            for bucket in self.buckets:
+                for _ in range(2):
+                    _ = self._decode_step(bucket)
+                torch.cuda.synchronize()
+                g = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(g):
+                    logits_out, argmax_out = self._decode_step(bucket)
+                torch.cuda.synchronize()
+                self.graphs[bucket] = (g, logits_out, argmax_out)
+
+    def _pick_bucket(self, pos: int) -> int:
+        for b in self.buckets:
+            if pos < b:
+                return b
+        return self.buckets[-1]
 
     @staticmethod
     def _sample_token(logits: torch.Tensor, temperature: float) -> int:
@@ -108,15 +121,13 @@ class CudaGraphDecoder:
         images_seq_mask: Any = None,
         images_spatial_crop: Any = None,
         eos_token_id: int | None = 1,
-        max_new_tokens: int = 16000,
+        max_new_tokens: int = 30000,
         temperature: float = 0.0,
         cancel_event: threading.Event | None = None,
         on_token: Callable[[int], None] | None = None,
         **_: Any,
     ) -> torch.Tensor:
-        """Run prefill once, then replay CUDA Graph for every decode token."""
-        assert self.graph is not None and self.static_logits is not None and self.static_argmax is not None
-
+        """Run prefill once, then replay the smallest fitting CUDA Graph per token."""
         with torch.inference_mode():
             prefill_out = self.model(
                 input_ids=input_ids,
@@ -132,7 +143,6 @@ class CudaGraphDecoder:
             if prompt_len >= self.max_seq_len - 2:
                 raise RuntimeError(f"Prompt length {prompt_len} exceeds static cache {self.max_seq_len}")
 
-            # Copy prefill KV cache into static GPU buffers
             for i in range(self.n_layers):
                 k_pre, v_pre = past_kv[i]
                 self.k_caches[i][:, :, :prompt_len, :].copy_(k_pre)
@@ -164,12 +174,13 @@ class CudaGraphDecoder:
                 self.static_cpos.fill_(pos)
                 self.static_mask[0, 0, 0, pos] = 0.0
 
-                self.graph.replay()
+                g, logits_out, argmax_out = self.graphs[self._pick_bucket(pos)]
+                g.replay()
 
                 if greedy:
-                    next_tok = int(self.static_argmax.item())
+                    next_tok = int(argmax_out.item())
                 else:
-                    next_tok = self._sample_token(self.static_logits, temperature)
+                    next_tok = self._sample_token(logits_out, temperature)
 
                 generated.append(next_tok)
                 if on_token:
