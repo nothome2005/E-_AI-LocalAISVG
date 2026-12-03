@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="obsidian">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unlimited-SVG Studio</title>
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <!-- Global Drag Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-card">
+      <div class="drop-icon">⬇</div>
+      <h2>Отпустите файлы или папки сюда</h2>
+      <p>Поддерживаются PNG, JPG, WebP, BMP, TIFF и целые папки с картинками</p>
+    </div>
+  </div>
+
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+          <path d="M2 17l10 5 10-5"/>
+          <path d="M2 12l10 5 10-5"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">Unlimited-SVG Studio</div>
+        <div class="brand-sub">Local AI Raster → Vector Engine</div>
+      </div>
+    </div>
+
+    <div class="topbar-telemetry">
+      <!-- Model Pill -->
+      <div class="pill" id="model-pill">
+        <span class="dot" id="model-dot"></span>
+        <span id="model-status-text">Модель не загружена</span>
+        <button id="btn-load-model" class="btn btn-xs btn-primary">Загрузить GPU</button>
+        <button id="btn-unload-model" class="btn btn-xs btn-ghost hidden" title="Выгрузить из VRAM">Выгрузить</button>
+      </div>
+
+      <!-- GPU Pill -->
+      <div class="pill gpu-pill" title="Использование видеокарты и памяти в реальном времени">
+        <span class="gpu-name" id="gpu-name">GPU: проверка...</span>
+        <div class="vram-bar-wrap">
+          <div class="vram-bar" id="vram-bar"></div>
+        </div>
+        <span class="gpu-metrics" id="gpu-metrics">—</span>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <select id="theme-select" class="select-compact" title="Выбор темы интерфейса">
+        <option value="obsidian">Obsidian Dark</option>
+        <option value="midnight">Midnight Neon</option>
+        <option value="light">Studio Light</option>
+        <option value="nordic">Nordic Frost</option>
+        <option value="solarized">Solarized Dusk</option>
+      </select>
+      <button id="btn-open-outputs" class="btn btn-sm btn-ghost" title="Открыть папку с готовыми SVG">📁 Папка SVG</button>
+      <button id="btn-settings" class="btn btn-sm btn-ghost" title="Настройки генерации">⚙ Настройки</button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Left Sidebar: Queue & Dropzone -->
+    <aside class="sidebar">
+      <div id="dropzone" class="dropzone">
+        <div class="dropzone-icon">🖼️</div>
+        <div class="dropzone-title">Перетащите картинки или папку</div>
+        <div class="dropzone-sub">Drag &amp; Drop • Пакетная загрузка</div>
+        <div class="dropzone-btns">
+          <button id="btn-pick-files" class="btn btn-sm btn-primary">+ Картинки</button>
+          <button id="btn-pick-folder" class="btn btn-sm btn-secondary">+ Папка (пак)</button>
+        </div>
+        <input id="file-input-hidden" type="file" multiple accept="image/*" class="hidden" />
+        <input id="folder-input-hidden" type="file" webkitdirectory multiple class="hidden" />
+      </div>
+
+      <div class="queue-toolbar">
+        <div class="queue-counts" id="queue-counts">Очередь: 0</div>
+        <div class="queue-controls">
+          <button id="btn-queue-start" class="btn btn-xs btn-success" title="Запустить / Продолжить очередь">▶ Старт</button>
+          <button id="btn-queue-pause" class="btn btn-xs btn-warning hidden" title="Пауза">⏸ Пауза</button>
+          <button id="btn-queue-cancel" class="btn btn-xs btn-danger hidden" title="Остановить текущую генерацию">⏹ Стоп</button>
+          <button id="btn-queue-clear" class="btn btn-xs btn-ghost" title="Очистить завершённые">🧹</button>
+        </div>
+      </div>
+
+      <div id="queue-list" class="queue-list">
+        <div class="queue-empty">
+          Очередь пуста.<br/>Перетащите изображения или выберите папку.
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Stage: Real-time Viewer & Code -->
+    <section class="stage">
+      <div class="stage-toolbar">
+        <div class="view-tabs">
+          <button class="tab active" data-view="split">Сплит</button>
+          <button class="tab" data-view="compare">Слайдер</button>
+          <button class="tab" data-view="svg">Только SVG</button>
+          <button class="tab" data-view="code">SVG Код</button>
+        </div>
+
+        <div class="stream-stats" id="stream-stats">
+          <span class="badge" id="active-item-badge">Нет активного файла</span>
+          <span class="stat-mono" id="stat-speed"></span>
+          <span class="stat-mono" id="stat-elements"></span>
+        </div>
+
+        <div class="stage-tools">
+          <button id="btn-checker" class="btn btn-xs btn-ghost active" title="Шахматный фон прозрачности">▦</button>
+          <button id="btn-zoom-out" class="btn btn-xs btn-ghost" title="Уменьшить">−</button>
+          <span id="zoom-label" class="zoom-label">100%</span>
+          <button id="btn-zoom-in" class="btn btn-xs btn-ghost" title="Увеличить">+</button>
+          <button id="btn-zoom-fit" class="btn btn-xs btn-ghost" title="Сбросить масштаб">Сброс</button>
+          <button id="btn-copy-svg" class="btn btn-xs btn-secondary" disabled>📋 Копировать SVG</button>
+          <button id="btn-save-svg" class="btn btn-xs btn-primary" disabled>💾 Скачать</button>
+        </div>
+      </div>
+
+      <div class="stage-canvas checker-bg" id="stage-canvas">
+        <!-- Empty State -->
+        <div id="stage-empty" class="stage-empty">
+          <div class="empty-hero">✦</div>
+          <h3>Готово к векторизации</h3>
+          <p>Перетащите PNG, JPG, логотип, схему, UI-скриншот или целую папку.<br/>
+          Модель <strong>baidu/Unlimited-SVG</strong> работает 100% локально на вашей видеокарте.</p>
+        </div>
+
+        <!-- Split View -->
+        <div id="view-split" class="view-split hidden">
+          <div class="pane">
+            <div class="pane-label">Оригинал (Растр)</div>
+            <div class="pane-content zoomable">
+              <img id="img-original" alt="Original" />
+            </div>
+          </div>
+          <div class="pane">
+            <div class="pane-label">
+              <span>SVG Результат</span>
+              <span id="live-badge" class="live-badge hidden">● LIVE</span>
+            </div>
+            <div class="pane-content zoomable" id="svg-preview-split"></div>
+          </div>
+        </div>
+
+        <!-- Compare Slider View -->
+        <div id="view-compare" class="view-compare hidden">
+          <div class="compare-container zoomable" id="compare-container">
+            <img id="compare-img-orig" class="compare-layer" alt="Original" />
+            <div id="compare-svg-wrap" class="compare-layer compare-svg-clip"></div>
+            <div id="compare-divider" class="compare-divider">
+              <div class="compare-handle">⇄</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SVG Only View -->
+        <div id="view-svg" class="view-svg hidden">
+          <div class="pane-content zoomable" id="svg-preview-only"></div>
+        </div>
+
+        <!-- Code View -->
+        <div id="view-code" class="view-code hidden">
+          <pre id="svg-code-pre"><code></code></pre>
+        </div>
+      </div>
+
+      <!-- Bottom Log Drawer -->
+      <div class="log-drawer" id="log-drawer">
+        <div class="log-header" id="log-toggle">
+          <span>Консоль событий</span>
+          <span class="log-last" id="log-last-msg">Готов к работе</span>
+          <span class="log-chevron">▲</span>
+        </div>
+        <div class="log-body" id="log-body"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Настройки Unlimited-SVG</h2>
+        <button id="btn-close-settings" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row">
+          <label>Температура (Temperature): <strong id="lbl-temp">0.0</strong></label>
+          <div class="presets">
+            <button class="btn btn-xs btn-ghost preset-temp" data-val="0.0">0.0 (CAD / Лого / Точно)</button>
+            <button class="btn btn-xs btn-ghost preset-temp" data-val="0.2">0.2 (Баланс)</button>
+            <button class="btn btn-xs btn-ghost preset-temp" data-val="0.6">0.6 (Фото / Арт)</button>
+          </div>
+          <input type="range" id="set-temp" min="0" max="1" step="0.05" value="0" />
+        </div>
+
+        <div class="setting-row two-col">
+          <div>
+            <label>Разрешение входа</label>
+            <select id="set-base-size">
+              <option value="2048">2048 × 2048 (Макс. детализация)</option>
+              <option value="1024">1024 × 1024 (Быстрее)</option>
+            </select>
+          </div>
+          <div>
+            <label>Устройство (Device)</label>
+            <select id="set-device">
+              <option value="auto">Auto (CUDA GPU)</option>
+              <option value="cuda">Только CUDA GPU</option>
+              <option value="cpu">Только CPU (медленно)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-row two-col">
+          <div>
+            <label>Максимум токенов</label>
+            <input type="number" id="set-max-tokens" min="1024" max="32000" step="1024" value="30000" />
+          </div>
+          <div>
+            <label>Repetition Penalty</label>
+            <input type="number" id="set-rep-penalty" min="0.8" max="2.0" step="0.05" value="1.0" />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <label>Папка сохранения SVG</label>
+          <div class="path-row">
+            <input type="text" id="set-output-dir" readonly />
+            <button id="btn-pick-output" class="btn btn-sm btn-secondary">Выбрать...</button>
+          </div>
+        </div>
+
+        <div class="setting-checks">
+          <label class="checkbox-label">
+            <input type="checkbox" id="set-alongside" />
+            Сохранять .svg рядом с исходным файлом
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="set-save-txt" />
+            Сохранять также сырой вывод (.txt)
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="set-auto-start" checked />
+            Автоматически запускать очередь при добавлении файлов
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-save-settings" class="btn btn-primary">Сохранить настройки</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/ui/app.js"></script>
+</body>
+</html>

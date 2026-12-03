@@ -1,0 +1,547 @@
+(() => {
+  "use strict";
+
+  const state = {
+    selectedId: null,
+    activeId: null,
+    viewMode: "split", // split | compare | svg | code
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    svgCache: new Map(), // item_id -> svg string
+    liveSvg: null,
+    liveCode: "",
+    queue: { paused: false, active_item_id: null, items: [], counts: {} },
+    settings: {},
+    ws: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // --- API Helpers ---
+  async function api(path, opts = {}) {
+    const res = await fetch(path, opts);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function postJson(path, body = {}) {
+    return api(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  // --- Theme ---
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme || "obsidian");
+    $("theme-select").value = theme || "obsidian";
+  }
+
+  $("theme-select").addEventListener("change", async (e) => {
+    const theme = e.target.value;
+    applyTheme(theme);
+    await postJson("/api/settings", { theme });
+  });
+
+  // --- Model & GPU Telemetry ---
+  function renderModelStatus(m) {
+    const dot = $("model-dot");
+    const txt = $("model-status-text");
+    const btnLoad = $("btn-load-model");
+    const btnUnload = $("btn-unload-model");
+
+    dot.className = "dot";
+    if (m.status === "ready") {
+      dot.classList.add("ready");
+      txt.textContent = `Готова (${m.device.toUpperCase()} ${m.dtype})`;
+      btnLoad.classList.add("hidden");
+      btnUnload.classList.remove("hidden");
+    } else if (m.status === "loading" || m.status === "downloading") {
+      dot.classList.add("loading");
+      txt.textContent = m.status === "downloading" ? "Скачивание модели..." : "Загрузка в GPU...";
+      btnLoad.classList.add("hidden");
+      btnUnload.classList.add("hidden");
+    } else if (m.status === "error") {
+      dot.classList.add("error");
+      txt.textContent = "Ошибка модели";
+      btnLoad.textContent = "Повторить";
+      btnLoad.classList.remove("hidden");
+      btnUnload.classList.add("hidden");
+    } else {
+      txt.textContent = m.downloaded ? "Не загружена (локально)" : "Не скачана";
+      btnLoad.textContent = m.downloaded ? "Загрузить GPU" : "Скачать и загрузить";
+      btnLoad.classList.remove("hidden");
+      btnUnload.classList.add("hidden");
+    }
+  }
+
+  function renderTelemetry(t) {
+    if (!t) return;
+    $("gpu-name").textContent = t.gpu_name || "CPU";
+    if (t.vram_total_mb > 0) {
+      const usedGb = (t.vram_used_mb / 1024).toFixed(1);
+      const totalGb = (t.vram_total_mb / 1024).toFixed(1);
+      const pct = Math.min(100, Math.round((t.vram_used_mb / t.vram_total_mb) * 100));
+      $("vram-bar").style.width = `${pct}%`;
+      const temp = t.temp_c !== null && t.temp_c !== undefined ? ` • ${t.temp_c}°C` : "";
+      $("gpu-metrics").textContent = `VRAM ${usedGb}/${totalGb} GB • GPU ${t.gpu_util}%${temp}`;
+    } else {
+      $("vram-bar").style.width = "0%";
+      $("gpu-metrics").textContent = `CPU ${t.cpu_percent}% • RAM ${t.ram_used_gb}/${t.ram_total_gb} GB`;
+    }
+  }
+
+  $("btn-load-model").addEventListener("click", () => postJson("/api/model/load"));
+  $("btn-unload-model").addEventListener("click", () => postJson("/api/model/unload"));
+
+  // --- Logs ---
+  function appendLog(entry) {
+    const body = $("log-body");
+    const line = document.createElement("div");
+    line.className = `log-line ${entry.level || "info"}`;
+    line.textContent = `[${entry.ts}] ${entry.message}`;
+    body.appendChild(line);
+    if (body.children.length > 200) body.removeChild(body.firstChild);
+    body.scrollTop = body.scrollHeight;
+    $("log-last-msg").textContent = entry.message;
+  }
+
+  $("log-toggle").addEventListener("click", () => {
+    $("log-drawer").classList.toggle("open");
+  });
+
+  // --- Queue Rendering & Controls ---
+  function renderQueue(q) {
+    state.queue = q;
+    state.activeId = q.active_item_id;
+
+    const c = q.counts || {};
+    $("queue-counts").textContent = `Очередь: ${c.total || 0} (готово ${c.done || 0})`;
+
+    const hasRunning = (c.running || 0) > 0;
+    $("btn-queue-cancel").classList.toggle("hidden", !hasRunning);
+    $("btn-queue-pause").classList.toggle("hidden", q.paused || !hasRunning);
+    $("btn-queue-start").classList.toggle("hidden", !q.paused && hasRunning);
+
+    const list = $("queue-list");
+    if (!q.items || q.items.length === 0) {
+      list.innerHTML = `<div class="queue-empty">Очередь пуста.<br/>Перетащите изображения или выберите папку.</div>`;
+      return;
+    }
+
+    // Auto-select running or first item if nothing selected
+    if (!state.selectedId || !q.items.some((i) => i.id === state.selectedId)) {
+      state.selectedId = q.active_item_id || q.items[0].id;
+    }
+
+    list.innerHTML = "";
+    for (const item of q.items) {
+      const el = document.createElement("div");
+      el.className = `q-item ${item.id === state.selectedId ? "selected" : ""} ${item.status}`;
+      el.dataset.id = item.id;
+
+      const metaParts = [`<span class="q-badge ${item.status}">${statusLabel(item.status)}</span>`];
+      if (item.status === "done" && item.elapsed_s) {
+        metaParts.push(`${item.elapsed_s}s`);
+        if (item.stats?.paths !== undefined) metaParts.push(`${item.stats.paths} paths`);
+      } else if (item.status === "error" && item.error) {
+        metaParts.push(`<span title="${escapeHtml(item.error)}">ошибка</span>`);
+      }
+
+      el.innerHTML = `
+        <img class="q-thumb" src="/api/item/${item.id}/input" loading="lazy" alt="" />
+        <div class="q-info">
+          <div class="q-name" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</div>
+          <div class="q-meta">${metaParts.join(" · ")}</div>
+        </div>
+        <div class="q-actions">
+          ${item.status !== "running" ? `<button class="btn btn-xs btn-ghost act-up" title="Вверх">↑</button>` : ""}
+          ${item.status !== "running" ? `<button class="btn btn-xs btn-ghost act-down" title="Вниз">↓</button>` : ""}
+          ${item.status === "error" || item.status === "cancelled" || item.status === "done" ? `<button class="btn btn-xs btn-ghost act-retry" title="Повторить">↻</button>` : ""}
+          <button class="btn btn-xs btn-ghost act-del" title="Удалить">✕</button>
+        </div>
+      `;
+
+      el.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) return;
+        selectItem(item.id);
+      });
+      el.querySelector(".act-up")?.addEventListener("click", () => postJson(`/api/queue/${item.id}/move`, { direction: -1 }));
+      el.querySelector(".act-down")?.addEventListener("click", () => postJson(`/api/queue/${item.id}/move`, { direction: 1 }));
+      el.querySelector(".act-retry")?.addEventListener("click", () => postJson(`/api/queue/${item.id}/retry`));
+      el.querySelector(".act-del")?.addEventListener("click", () => fetch(`/api/queue/${item.id}`, { method: "DELETE" }));
+
+      list.appendChild(el);
+    }
+
+    refreshStage();
+  }
+
+  function statusLabel(st) {
+    const map = {
+      queued: "В очереди",
+      running: "Генерация",
+      done: "Готово",
+      error: "Ошибка",
+      cancelled: "Отменено",
+    };
+    return map[st] || st;
+  }
+
+  async function selectItem(id) {
+    state.selectedId = id;
+    document.querySelectorAll(".q-item").forEach((n) => n.classList.toggle("selected", n.dataset.id === id));
+    await refreshStage();
+  }
+
+  async function refreshStage() {
+    const item = state.queue.items.find((i) => i.id === state.selectedId);
+    const hasItem = Boolean(item);
+
+    $("stage-empty").classList.toggle("hidden", hasItem);
+    $("view-split").classList.toggle("hidden", !hasItem || state.viewMode !== "split");
+    $("view-compare").classList.toggle("hidden", !hasItem || state.viewMode !== "compare");
+    $("view-svg").classList.toggle("hidden", !hasItem || state.viewMode !== "svg");
+    $("view-code").classList.toggle("hidden", !hasItem || state.viewMode !== "code");
+
+    if (!item) {
+      $("active-item-badge").textContent = "Нет активного файла";
+      $("btn-copy-svg").disabled = true;
+      $("btn-save-svg").disabled = true;
+      return;
+    }
+
+    $("active-item-badge").textContent = item.filename;
+    const imgUrl = `/api/item/${item.id}/input`;
+    if ($("img-original").getAttribute("src") !== imgUrl) {
+      $("img-original").src = imgUrl;
+      $("compare-img-orig").src = imgUrl;
+    }
+
+    const isLive = item.status === "running" && item.id === state.activeId;
+    $("live-badge").classList.toggle("hidden", !isLive);
+
+    let svgText = null;
+    if (isLive && state.liveSvg) {
+      svgText = state.liveSvg;
+    } else if (item.status === "done") {
+      if (state.svgCache.has(item.id)) {
+        svgText = state.svgCache.get(item.id);
+      } else {
+        try {
+          const res = await fetch(`/api/item/${item.id}/svg`);
+          if (res.ok) {
+            svgText = await res.text();
+            state.svgCache.set(item.id, svgText);
+          }
+        } catch (_) {}
+      }
+    }
+
+    renderSvgIntoContainers(svgText, isLive ? state.liveCode : svgText);
+
+    if (item.status === "done" && item.stats) {
+      $("stat-elements").textContent =
+        `${item.stats.paths || 0} paths · ${item.stats.shapes || 0} shapes · ${Math.round((item.stats.bytes || 0) / 1024)} KB`;
+      $("stat-speed").textContent = item.elapsed_s ? `${item.elapsed_s}s` : "";
+    } else if (!isLive) {
+      $("stat-elements").textContent = "";
+      $("stat-speed").textContent = "";
+    }
+
+    const canExport = Boolean(svgText);
+    $("btn-copy-svg").disabled = !canExport;
+    $("btn-save-svg").disabled = !canExport;
+  }
+
+  function renderSvgIntoContainers(svgText, codeText) {
+    const placeholder = `<div style="color:var(--text-muted);font-size:12px;">Ожидание генерации...</div>`;
+    const html = svgText || placeholder;
+    $("svg-preview-split").innerHTML = html;
+    $("compare-svg-wrap").innerHTML = svgText || "";
+    $("svg-preview-only").innerHTML = html;
+
+    // Ensure SVGs scale cleanly inside containers
+    document.querySelectorAll("#svg-preview-split svg, #compare-svg-wrap svg, #svg-preview-only svg").forEach((svg) => {
+      svg.style.width = "100%";
+      svg.style.height = "100%";
+    });
+
+    const codeEl = $("svg-code-pre").querySelector("code");
+    codeEl.textContent = codeText || "";
+    applyZoomTransform();
+  }
+
+  // --- View Tabs ---
+  document.querySelectorAll(".view-tabs .tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".view-tabs .tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.viewMode = btn.dataset.view;
+      refreshStage();
+    });
+  });
+
+  // --- Zoom & Pan ---
+  function applyZoomTransform() {
+    const t = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+    document.querySelectorAll(".zoomable > img, .zoomable > svg, #compare-container").forEach((el) => {
+      el.style.transform = t;
+    });
+    $("zoom-label").textContent = `${Math.round(state.zoom * 100)}%`;
+  }
+
+  $("btn-zoom-in").addEventListener("click", () => {
+    state.zoom = Math.min(8, state.zoom * 1.25);
+    applyZoomTransform();
+  });
+  $("btn-zoom-out").addEventListener("click", () => {
+    state.zoom = Math.max(0.2, state.zoom / 1.25);
+    applyZoomTransform();
+  });
+  $("btn-zoom-fit").addEventListener("click", () => {
+    state.zoom = 1;
+    state.panX = 0;
+    state.panY = 0;
+    applyZoomTransform();
+  });
+
+  $("stage-canvas").addEventListener("wheel", (e) => {
+    if (state.viewMode === "code") return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    state.zoom = Math.min(10, Math.max(0.2, state.zoom * factor));
+    applyZoomTransform();
+  }, { passive: false });
+
+  $("btn-checker").addEventListener("click", () => {
+    $("btn-checker").classList.toggle("active");
+    $("stage-canvas").classList.toggle("checker-bg");
+  });
+
+  // --- Compare Slider ---
+  let draggingSlider = false;
+  $("compare-divider").addEventListener("mousedown", () => (draggingSlider = true));
+  window.addEventListener("mouseup", () => (draggingSlider = false));
+  window.addEventListener("mousemove", (e) => {
+    if (!draggingSlider) return;
+    const rect = $("compare-container").getBoundingClientRect();
+    const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    $("compare-divider").style.left = `${pct}%`;
+    $("compare-svg-wrap").style.clipPath = `inset(0 0 0 ${pct}%)`;
+  });
+
+  // --- Copy / Save SVG ---
+  function getCurrentSvg() {
+    if (state.selectedId && state.svgCache.has(state.selectedId)) {
+      return state.svgCache.get(state.selectedId);
+    }
+    return state.liveSvg;
+  }
+
+  $("btn-copy-svg").addEventListener("click", async () => {
+    const svg = getCurrentSvg();
+    if (!svg) return;
+    await navigator.clipboard.writeText(svg);
+    const old = $("btn-copy-svg").textContent;
+    $("btn-copy-svg").textContent = "✓ Скопировано";
+    setTimeout(() => ($("btn-copy-svg").textContent = old), 1500);
+  });
+
+  $("btn-save-svg").addEventListener("click", () => {
+    const svg = getCurrentSvg();
+    if (!svg) return;
+    const item = state.queue.items.find((i) => i.id === state.selectedId);
+    const name = (item?.filename || "vector").replace(/\.[^.]+$/, "") + ".svg";
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  // --- Queue Buttons ---
+  $("btn-queue-start").addEventListener("click", () => postJson("/api/queue/start"));
+  $("btn-queue-pause").addEventListener("click", () => postJson("/api/queue/pause"));
+  $("btn-queue-cancel").addEventListener("click", () => postJson("/api/queue/cancel"));
+  $("btn-queue-clear").addEventListener("click", () => postJson("/api/queue/clear-completed"));
+  $("btn-open-outputs").addEventListener("click", () => postJson("/api/open-output-folder"));
+
+  // --- File & Folder Pickers ---
+  $("btn-pick-files").addEventListener("click", async () => {
+    const res = await postJson("/api/dialog/pick-files");
+    if (res.unsupported) $("file-input-hidden").click();
+  });
+  $("btn-pick-folder").addEventListener("click", async () => {
+    const res = await postJson("/api/dialog/pick-folder");
+    if (res.unsupported) $("folder-input-hidden").click();
+  });
+
+  async function uploadFileList(fileList) {
+    const fd = new FormData();
+    let count = 0;
+    for (const f of fileList) {
+      if (f.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|tiff?|gif)$/i.test(f.name)) {
+        fd.append("files", f, f.name);
+        count++;
+      }
+    }
+    if (count === 0) return;
+    await fetch("/api/queue/upload", { method: "POST", body: fd });
+  }
+
+  $("file-input-hidden").addEventListener("change", (e) => {
+    uploadFileList(e.target.files);
+    e.target.value = "";
+  });
+  $("folder-input-hidden").addEventListener("change", (e) => {
+    uploadFileList(e.target.files);
+    e.target.value = "";
+  });
+
+  // --- Drag & Drop Visuals + Browser Fallback ---
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    e.preventDefault();
+    dragDepth++;
+    $("drop-overlay").classList.remove("hidden");
+    $("dropzone").classList.add("drag-over");
+  });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("dragleave", (e) => {
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      $("drop-overlay").classList.add("hidden");
+      $("dropzone").classList.remove("drag-over");
+    }
+  });
+  window.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    $("drop-overlay").classList.add("hidden");
+    $("dropzone").classList.remove("drag-over");
+
+    // In pywebview desktop mode, Python's DOMEventHandler receives full OS paths.
+    // Only use FormData upload when running in a plain browser (no pywebview API).
+    if (!window.pywebview && e.dataTransfer?.files?.length) {
+      await uploadFileList(e.dataTransfer.files);
+    }
+  });
+
+  // --- Settings Modal ---
+  function openSettings() {
+    const s = state.settings;
+    $("set-temp").value = s.temperature ?? 0;
+    $("lbl-temp").textContent = Number(s.temperature ?? 0).toFixed(2);
+    $("set-base-size").value = String(s.base_size ?? 2048);
+    $("set-device").value = s.device ?? "auto";
+    $("set-max-tokens").value = s.max_new_tokens ?? 30000;
+    $("set-rep-penalty").value = s.repetition_penalty ?? 1.0;
+    $("set-output-dir").value = s.output_dir ?? "";
+    $("set-alongside").checked = Boolean(s.save_alongside_source);
+    $("set-save-txt").checked = Boolean(s.save_raw_txt);
+    $("set-auto-start").checked = s.auto_start_queue !== false;
+    $("settings-modal").classList.remove("hidden");
+  }
+
+  $("btn-settings").addEventListener("click", openSettings);
+  $("btn-close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
+  $("set-temp").addEventListener("input", (e) => {
+    $("lbl-temp").textContent = Number(e.target.value).toFixed(2);
+  });
+  document.querySelectorAll(".preset-temp").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("set-temp").value = btn.dataset.val;
+      $("lbl-temp").textContent = Number(btn.dataset.val).toFixed(2);
+    });
+  });
+  $("btn-pick-output").addEventListener("click", async () => {
+    const res = await postJson("/api/dialog/pick-output-folder");
+    if (res.path) $("set-output-dir").value = res.path;
+  });
+  $("btn-save-settings").addEventListener("click", async () => {
+    const updated = await postJson("/api/settings", {
+      temperature: parseFloat($("set-temp").value),
+      base_size: parseInt($("set-base-size").value, 10),
+      device: $("set-device").value,
+      max_new_tokens: parseInt($("set-max-tokens").value, 10),
+      repetition_penalty: parseFloat($("set-rep-penalty").value),
+      save_alongside_source: $("set-alongside").checked,
+      save_raw_txt: $("set-save-txt").checked,
+      auto_start_queue: $("set-auto-start").checked,
+    });
+    state.settings = updated;
+    $("settings-modal").classList.add("hidden");
+  });
+
+  // --- WebSocket Real-Time Updates ---
+  function connectWs() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    state.ws = ws;
+
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      const { type, data } = msg;
+
+      if (type === "telemetry") {
+        renderTelemetry(data);
+      } else if (type === "model_status") {
+        renderModelStatus(data);
+      } else if (type === "queue_update") {
+        renderQueue(data);
+      } else if (type === "settings_update") {
+        state.settings = data;
+        applyTheme(data.theme);
+      } else if (type === "log") {
+        appendLog(data);
+      } else if (type === "stream_chunk") {
+        state.activeId = data.item_id;
+        state.liveSvg = data.preview_svg || state.liveSvg;
+        state.liveCode = data.partial_tail || "";
+        if (state.selectedId === data.item_id) {
+          $("live-badge").classList.remove("hidden");
+          $("stat-speed").textContent = `${data.elapsed_s}s · ${data.chunks} chunks · ${data.cps} ch/s`;
+          if (data.preview_svg) {
+            renderSvgIntoContainers(data.preview_svg, data.partial_tail);
+          } else {
+            $("svg-code-pre").querySelector("code").textContent = data.partial_tail;
+          }
+        }
+      } else if (type === "item_done") {
+        if (data.item && data.svg) {
+          state.svgCache.set(data.item.id, data.svg);
+          state.liveSvg = null;
+          state.liveCode = "";
+          if (state.selectedId === data.item.id) {
+            refreshStage();
+          }
+        }
+      }
+    };
+
+    ws.onclose = () => setTimeout(connectWs, 1500);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  // --- Boot ---
+  async function init() {
+    const initial = await api("/api/status");
+    state.settings = initial.settings || {};
+    applyTheme(state.settings.theme);
+    renderModelStatus(initial.model);
+    renderTelemetry(initial.telemetry);
+    renderQueue(initial.queue);
+    (initial.logs || []).forEach(appendLog);
+    connectWs();
+  }
+
+  init();
+})();

@@ -1,0 +1,27 @@
+# Local environments & caches (keep all deps strictly local, never commit)
+.venv/
+.venv*/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Hugging Face / model weights cache
+models/
+.hf_cache/
+hf_cache/
+
+# Build & standalone artifacts
+build/
+dist/
+*.spec
+
+# App runtime data & outputs
+outputs/
+logs/
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

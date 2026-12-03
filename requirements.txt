@@ -1,0 +1,20 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch
+torchvision
+transformers==4.46.3
+tokenizers==0.20.3
+safetensors==0.8.0
+pillow==13.0.0
+einops==0.8.2
+addict==2.4.0
+easydict==1.15
+accelerate==1.16.0
+huggingface-hub==0.36.2
+requests==2.34.2
+fastapi
+uvicorn[standard]
+python-multipart
+websockets
+pywebview
+psutil
+pyinstaller

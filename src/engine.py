@@ -1,0 +1,343 @@
+"""Local GPU/CPU inference engine for baidu/Unlimited-SVG with real-time streaming."""
+
+from __future__ import annotations
+
+import gc
+import threading
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, Callable, TYPE_CHECKING
+
+from .config import MODEL_LOCAL_DIR, MODEL_REPO_ID
+from .svg_utils import build_live_preview_svg, extract_valid_svg, prepare_input_image
+
+if TYPE_CHECKING:
+    import torch
+
+
+def _make_cancel_criteria(cancel_event: threading.Event) -> Any:
+    """Create a transformers StoppingCriteria without importing transformers at module load."""
+    from transformers import StoppingCriteria
+
+    class _CancelStoppingCriteria(StoppingCriteria):
+        def __init__(self, ev: threading.Event) -> None:
+            self.ev = ev
+
+        def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
+            return self.ev.is_set()
+
+    return _CancelStoppingCriteria(cancel_event)
+
+
+class UnlimitedSVGEngine:
+    """Manages local model weights, GPU/CPU loading, and streaming SVG generation."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.model: Any = None
+        self.tokenizer: Any = None
+        self._orig_generate: Any = None
+        self.device_used: str = "unloaded"
+        self.dtype_used: str = ""
+        self.status: str = "unloaded"  # unloaded | downloading | loading | ready | error
+        self.last_error: str | None = None
+
+    def is_model_downloaded(self) -> bool:
+        """Check if model weights exist in the local models/ directory."""
+        return (
+            MODEL_LOCAL_DIR.exists()
+            and (MODEL_LOCAL_DIR / "config.json").exists()
+            and any(MODEL_LOCAL_DIR.glob("model*.safetensors"))
+        )
+
+    def get_status(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "downloaded": self.is_model_downloaded(),
+            "model_dir": str(MODEL_LOCAL_DIR),
+            "device": self.device_used,
+            "dtype": self.dtype_used,
+            "error": self.last_error,
+        }
+
+    def download_model(self, log_cb: Callable[[str], None] | None = None) -> Path:
+        """Download baidu/Unlimited-SVG strictly into local models/Unlimited-SVG."""
+        self.status = "downloading"
+        self.last_error = None
+        if log_cb:
+            log_cb(f"Downloading {MODEL_REPO_ID} to {MODEL_LOCAL_DIR} ...")
+        try:
+            from huggingface_hub import snapshot_download
+
+            MODEL_LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+            path = snapshot_download(
+                repo_id=MODEL_REPO_ID,
+                local_dir=str(MODEL_LOCAL_DIR),
+            )
+            if log_cb:
+                log_cb("Model download complete.")
+            if self.model is None:
+                self.status = "unloaded"
+            else:
+                self.status = "ready"
+            return Path(path)
+        except Exception as exc:
+            self.status = "error"
+            self.last_error = str(exc)
+            raise
+
+    def load_model(
+        self,
+        device_pref: str = "auto",
+        log_cb: Callable[[str], None] | None = None,
+    ) -> None:
+        """Load tokenizer and model onto GPU (CUDA) or CPU."""
+        with self._lock:
+            if self.model is not None and self.status == "ready":
+                return
+
+            if not self.is_model_downloaded():
+                self.download_model(log_cb=log_cb)
+
+            self.status = "loading"
+            self.last_error = None
+            t0 = time.perf_counter()
+
+            try:
+                import torch
+                from accelerate import init_empty_weights
+                from safetensors.torch import load_file
+                from transformers import AutoConfig, AutoModel, AutoTokenizer
+
+                use_cuda = (
+                    device_pref == "cuda"
+                    or (device_pref == "auto" and torch.cuda.is_available())
+                )
+                if use_cuda and not torch.cuda.is_available():
+                    raise RuntimeError("CUDA requested but no CUDA GPU is available.")
+
+                if use_cuda:
+                    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                    target_device = "cuda"
+                else:
+                    dtype = torch.float32
+                    target_device = "cpu"
+
+                if log_cb:
+                    log_cb(f"Loading tokenizer from {MODEL_LOCAL_DIR} ...")
+                self.tokenizer = AutoTokenizer.from_pretrained(
+                    str(MODEL_LOCAL_DIR),
+                    trust_remote_code=True,
+                )
+
+                if log_cb:
+                    log_cb(f"Loading Unlimited-SVG weights ({target_device}, {dtype}) ...")
+
+                weights = list(MODEL_LOCAL_DIR.glob("model*.safetensors"))
+                if len(weights) == 1:
+                    # Direct-to-device loading avoids doubling CPU RAM usage on 16GB systems.
+                    cfg = AutoConfig.from_pretrained(str(MODEL_LOCAL_DIR), trust_remote_code=True)
+                    with init_empty_weights():
+                        model = AutoModel.from_config(
+                            cfg,
+                            trust_remote_code=True,
+                            torch_dtype=dtype,
+                            attn_implementation="eager",
+                        )
+                    state_dict = load_file(str(weights[0]), device=target_device)
+                    model.load_state_dict(state_dict, strict=False, assign=True)
+                    del state_dict
+                    # Materialize any non-persistent meta buffers and move CPU buffers to target_device
+                    for mod in model.modules():
+                        for key, buf in list(mod._buffers.items()):
+                            if buf is None:
+                                continue
+                            if getattr(buf, "is_meta", False):
+                                if key == "position_ids":
+                                    mod._buffers[key] = torch.arange(buf.shape[-1], device=target_device).reshape(buf.shape)
+                                else:
+                                    mod._buffers[key] = torch.zeros(buf.shape, dtype=buf.dtype, device=target_device)
+                            elif buf.device.type != target_device:
+                                mod._buffers[key] = buf.to(device=target_device)
+                    model = model.to(device=target_device, dtype=dtype).eval()
+                else:
+                    model = AutoModel.from_pretrained(
+                        str(MODEL_LOCAL_DIR),
+                        trust_remote_code=True,
+                        use_safetensors=True,
+                        torch_dtype=dtype,
+                        attn_implementation="eager",
+                        low_cpu_mem_usage=True,
+                    ).eval()
+                    if use_cuda:
+                        model = model.cuda()
+
+                self.model = model
+                self._orig_generate = model.generate
+                self.device_used = target_device
+                self.dtype_used = str(dtype).replace("torch.", "")
+                self.status = "ready"
+
+                elapsed = time.perf_counter() - t0
+                if log_cb:
+                    log_cb(f"Model ready on {target_device.upper()} ({self.dtype_used}) in {elapsed:.1f}s.")
+            except Exception as exc:
+                self.model = None
+                self.tokenizer = None
+                self.status = "error"
+                self.last_error = str(exc)
+                if log_cb:
+                    log_cb(f"Failed to load model: {exc}")
+                raise
+
+    def unload_model(self, log_cb: Callable[[str], None] | None = None) -> None:
+        """Release model and free GPU VRAM."""
+        with self._lock:
+            self.model = None
+            self.tokenizer = None
+            self._orig_generate = None
+            self.device_used = "unloaded"
+            self.dtype_used = ""
+            self.status = "unloaded"
+            gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+            if log_cb:
+                log_cb("Model unloaded and VRAM freed.")
+
+    def generate_svg_streaming(
+        self,
+        image_path: Path,
+        *,
+        temperature: float = 0.0,
+        max_new_tokens: int = 30000,
+        repetition_penalty: float = 1.0,
+        base_size: int = 2048,
+        cancel_event: threading.Event | None = None,
+        on_chunk: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Run SVG generation on a single image with real-time token & SVG streaming."""
+        if self.model is None or self.tokenizer is None:
+            raise RuntimeError("Model is not loaded.")
+
+        import torch
+        from transformers import StoppingCriteriaList, TextIteratorStreamer
+
+        cancel = cancel_event or threading.Event()
+        t_start = time.perf_counter()
+
+        with self._lock:
+            with TemporaryDirectory() as tmp_dir:
+                prepared = Path(tmp_dir) / "input.png"
+                orig_w, orig_h = prepare_input_image(
+                    image_path,
+                    prepared,
+                    target_size=base_size,
+                )
+
+                streamer = TextIteratorStreamer(
+                    self.tokenizer,
+                    skip_prompt=True,
+                    skip_special_tokens=True,
+                )
+
+                gen_kwargs_override: dict[str, Any] = {
+                    "max_new_tokens": int(max_new_tokens),
+                    "no_repeat_ngram_size": 0,
+                    "repetition_penalty": float(repetition_penalty),
+                    "streamer": streamer,
+                    "stopping_criteria": StoppingCriteriaList([_make_cancel_criteria(cancel)]),
+                }
+                if float(temperature) > 0.0:
+                    gen_kwargs_override["do_sample"] = True
+                    gen_kwargs_override["temperature"] = float(temperature)
+                else:
+                    gen_kwargs_override["do_sample"] = False
+
+                orig_generate = self._orig_generate
+
+                def _wrapped_generate(*args: Any, **kwargs: Any) -> Any:
+                    kwargs.pop("temperature", None)
+                    kwargs.update(gen_kwargs_override)
+                    return orig_generate(*args, **kwargs)
+
+                self.model.generate = _wrapped_generate
+
+                infer_result: dict[str, Any] = {"raw": None, "error": None}
+
+                def _run_infer() -> None:
+                    try:
+                        with torch.inference_mode():
+                            raw = self.model.infer(
+                                self.tokenizer,
+                                prompt="<image> SVG:",
+                                image_file=str(prepared),
+                                output_path=tmp_dir,
+                                base_size=base_size,
+                                image_size=base_size,
+                                crop_mode=False,
+                                eval_mode=True,
+                            )
+                        infer_result["raw"] = raw
+                    except Exception as exc:
+                        infer_result["error"] = exc
+                    finally:
+                        # Ensure streamer unblocks if infer raises before generate
+                        try:
+                            streamer.end()
+                        except Exception:
+                            pass
+
+                worker = threading.Thread(target=_run_infer, daemon=True)
+                worker.start()
+
+                collected: list[str] = []
+                token_chunks = 0
+                last_preview_time = 0.0
+
+                for text_piece in streamer:
+                    if text_piece:
+                        collected.append(text_piece)
+                        token_chunks += 1
+                    now = time.perf_counter()
+                    if on_chunk and (now - last_preview_time >= 0.12 or "</svg>" in text_piece):
+                        last_preview_time = now
+                        partial_raw = "".join(collected)
+                        elapsed = now - t_start
+                        on_chunk(
+                            {
+                                "delta": text_piece,
+                                "raw_length": len(partial_raw),
+                                "chunks": token_chunks,
+                                "elapsed_s": round(elapsed, 2),
+                                "cps": round(len(partial_raw) / max(elapsed, 0.01), 1),
+                                "preview_svg": build_live_preview_svg(partial_raw),
+                                "partial_tail": partial_raw[-1200:],
+                            }
+                        )
+
+                worker.join()
+                self.model.generate = orig_generate
+
+                if cancel.is_set():
+                    raise InterruptedError("Generation cancelled by user.")
+                if infer_result["error"] is not None:
+                    raise infer_result["error"]
+
+                raw_output = infer_result["raw"] or "".join(collected)
+                svg = extract_valid_svg(raw_output)
+                elapsed_total = round(time.perf_counter() - t_start, 2)
+
+                return {
+                    "svg": svg,
+                    "raw": raw_output,
+                    "elapsed_s": elapsed_total,
+                    "orig_width": orig_w,
+                    "orig_height": orig_h,
+                }
