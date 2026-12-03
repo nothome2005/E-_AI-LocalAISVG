@@ -66,6 +66,18 @@ async def _on_startup() -> None:
     _event_loop = asyncio.get_running_loop()
     asyncio.create_task(_telemetry_loop())
 
+    settings = load_settings()
+    if settings.get("auto_load_model", True) and engine.is_model_downloaded() and engine.status == "unloaded":
+        def _bg_preload() -> None:
+            try:
+                broadcast_sync("model_status", {**engine.get_status(), "status": "loading"})
+                engine.load_model(device_pref=settings.get("device", "auto"), log_cb=queue_manager.log)
+            except Exception:
+                pass
+            broadcast_sync("model_status", engine.get_status())
+
+        threading.Thread(target=_bg_preload, daemon=True).start()
+
 
 async def _telemetry_loop() -> None:
     """Push GPU/VRAM/CPU metrics to UI every 1.5s."""

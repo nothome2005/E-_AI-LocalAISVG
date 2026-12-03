@@ -87,6 +87,67 @@ class UnlimitedSVGEngine:
             self.last_error = str(exc)
             raise
 
+    def _apply_moe_fast_path(self, model: Any) -> int:
+        """Vectorize DeepseekV2MoE.moe_infer to eliminate per-token CPU syncs and Python loops."""
+        import torch
+        import torch.nn.functional as F
+
+        patched = 0
+        for mod in model.modules():
+            if mod.__class__.__name__ != "DeepseekV2MoE" or not hasattr(mod, "experts"):
+                continue
+            with torch.no_grad():
+                w_gu = torch.stack(
+                    [
+                        torch.cat([e.gate_proj.weight.t(), e.up_proj.weight.t()], dim=-1).contiguous()
+                        for e in mod.experts
+                    ],
+                    dim=0,
+                )
+                w_dn = torch.stack([e.down_proj.weight.t().contiguous() for e in mod.experts], dim=0)
+                mod._w_gu = w_gu
+                mod._w_dn = w_dn
+                mod._n_experts = len(mod.experts)
+                for e in mod.experts:
+                    e.gate_proj.weight = None
+                    e.up_proj.weight = None
+                    e.down_proj.weight = None
+
+            def _make_fast_moe(m: Any) -> Any:
+                def _fast_moe_infer(x: Any, topk_ids: Any, topk_weight: Any) -> Any:
+                    if x.shape[0] == 1:
+                        idx = topk_ids[0]
+                        gu = torch.bmm(x.expand(idx.shape[0], 1, -1), m._w_gu[idx])
+                        g, u = gu.chunk(2, dim=-1)
+                        h = F.silu(g) * u
+                        out = torch.bmm(h, m._w_dn[idx]).squeeze(1)
+                        return (out * topk_weight[0].unsqueeze(-1).to(out.dtype)).sum(dim=0, keepdim=True)
+
+                    flat_ids = topk_ids.reshape(-1)
+                    idxs = flat_ids.argsort()
+                    sorted_tokens = x[idxs // topk_ids.shape[1]]
+                    counts = torch.bincount(flat_ids, minlength=m._n_experts).tolist()
+                    outs = []
+                    s = 0
+                    for i, c in enumerate(counts):
+                        if c == 0:
+                            continue
+                        tok = sorted_tokens[s : s + c]
+                        gu = tok @ m._w_gu[i]
+                        g, u = gu.chunk(2, dim=-1)
+                        outs.append((F.silu(g) * u) @ m._w_dn[i])
+                        s += c
+                    cat = torch.cat(outs, dim=0) if outs else sorted_tokens.new_empty(0)
+                    new_x = torch.empty_like(cat)
+                    new_x[idxs] = cat
+                    return (new_x.view(*topk_ids.shape, -1) * topk_weight.unsqueeze(-1).to(new_x.dtype)).sum(dim=1)
+
+                return _fast_moe_infer
+
+            mod.moe_infer = _make_fast_moe(mod)
+            patched += 1
+        return patched
+
     def load_model(
         self,
         device_pref: str = "auto",
@@ -118,6 +179,8 @@ class UnlimitedSVGEngine:
                     raise RuntimeError("CUDA requested but no CUDA GPU is available.")
 
                 if use_cuda:
+                    torch.backends.cuda.matmul.allow_tf32 = True
+                    torch.backends.cudnn.benchmark = True
                     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
                     target_device = "cuda"
                 else:
@@ -172,6 +235,12 @@ class UnlimitedSVGEngine:
                     ).eval()
                     if use_cuda:
                         model = model.cuda()
+
+                if use_cuda:
+                    patched = self._apply_moe_fast_path(model)
+                    torch.cuda.empty_cache()
+                    if log_cb and patched:
+                        log_cb(f"Optimized {patched} MoE layers for GPU inference.")
 
                 self.model = model
                 self._orig_generate = model.generate
