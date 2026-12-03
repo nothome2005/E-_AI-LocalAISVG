@@ -109,6 +109,7 @@
           <button class="tab" data-view="compare" data-i18n="tab_compare">Slider</button>
           <button class="tab" data-view="svg" data-i18n="tab_svg">SVG Only</button>
           <button class="tab" data-view="code" data-i18n="tab_code">SVG Code</button>
+          <button class="tab" data-view="animate" data-i18n="tab_animate">✨ Animate</button>
         </div>
 
         <div class="stage-tools">
@@ -175,6 +176,74 @@
         <!-- Code View -->
         <div id="view-code" class="view-code hidden">
           <pre id="svg-code-pre"><code></code></pre>
+        </div>
+
+        <!-- Animate & Layers View -->
+        <div id="view-animate" class="view-animate hidden">
+          <div class="anim-stage">
+            <div class="anim-stage-bar">
+              <button id="btn-anim-play" class="btn btn-xs btn-success" data-i18n="anim_pause">⏸ Pause</button>
+              <button id="btn-anim-auto" class="btn btn-xs btn-primary" data-i18n="anim_auto">✨ Auto-Idle</button>
+              <label class="checkbox-label" style="font-size:11px;">
+                <input type="checkbox" id="chk-strip-bg" />
+                <span data-i18n="anim_strip_bg">Transparent BG</span>
+              </label>
+              <div style="flex:1"></div>
+              <button id="btn-export-rigged" class="btn btn-xs btn-secondary" data-i18n="anim_export_rig">📦 Clean Layers SVG</button>
+              <button id="btn-export-anim" class="btn btn-xs btn-primary" data-i18n="anim_export_svg">🎬 Export Animated SVG</button>
+            </div>
+            <div class="pane-content zoomable" id="anim-preview-wrap"></div>
+          </div>
+
+          <div class="anim-sidebar">
+            <div class="anim-section-title" data-i18n="anim_layers_title">SVG Layers (&lt;g&gt;)</div>
+            <div id="anim-layer-list" class="anim-layer-list"></div>
+
+            <div class="anim-inspector" id="anim-inspector">
+              <div class="anim-section-title">
+                <span data-i18n="anim_props_title">Layer Animation</span>
+                <span id="anim-sel-name" class="badge">—</span>
+              </div>
+              <div class="setting-row">
+                <label data-i18n="anim_layer_id">Layer ID</label>
+                <input type="text" id="anim-input-id" placeholder="layer_id" />
+              </div>
+              <div class="setting-row two-col">
+                <div>
+                  <label data-i18n="anim_preset">Preset</label>
+                  <select id="anim-preset">
+                    <option value="none" data-i18n="anim_p_none">None</option>
+                    <option value="breathe" data-i18n="anim_p_breathe">Idle Breathe</option>
+                    <option value="float" data-i18n="anim_p_float">Float</option>
+                    <option value="sway" data-i18n="anim_p_sway">Sway / Nod</option>
+                    <option value="pulse" data-i18n="anim_p_pulse">Pulse</option>
+                    <option value="draw" data-i18n="anim_p_draw">Stroke Draw</option>
+                    <option value="spin" data-i18n="anim_p_spin">Spin 360°</option>
+                  </select>
+                </div>
+                <div>
+                  <label data-i18n="anim_pivot">Pivot</label>
+                  <select id="anim-pivot">
+                    <option value="center center" data-i18n="piv_center">Center</option>
+                    <option value="center top" data-i18n="piv_top">Top</option>
+                    <option value="center bottom" data-i18n="piv_bottom">Bottom</option>
+                    <option value="left center" data-i18n="piv_left">Left</option>
+                    <option value="right center" data-i18n="piv_right">Right</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row two-col">
+                <div>
+                  <label><span data-i18n="anim_duration">Duration</span>: <strong id="lbl-anim-dur">2.5s</strong></label>
+                  <input type="range" id="anim-dur" min="0.4" max="8" step="0.1" value="2.5" />
+                </div>
+                <div>
+                  <label><span data-i18n="anim_delay">Delay</span>: <strong id="lbl-anim-del">0.0s</strong></label>
+                  <input type="range" id="anim-delay" min="0" max="3" step="0.1" value="0" />
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

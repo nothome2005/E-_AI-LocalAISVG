@@ -30,6 +30,32 @@
       tab_compare: "Slider",
       tab_svg: "SVG Only",
       tab_code: "SVG Code",
+      tab_animate: "✨ Animate",
+      anim_pause: "⏸ Pause",
+      anim_play: "▶ Play",
+      anim_auto: "✨ Auto-Idle",
+      anim_strip_bg: "Transparent BG",
+      anim_export_rig: "📦 Clean Layers SVG",
+      anim_export_svg: "🎬 Export Animated SVG",
+      anim_layers_title: "SVG Layers (<g>)",
+      anim_props_title: "Layer Animation",
+      anim_layer_id: "Layer ID",
+      anim_preset: "Preset",
+      anim_pivot: "Pivot",
+      anim_duration: "Duration",
+      anim_delay: "Delay",
+      anim_p_none: "None",
+      anim_p_breathe: "Idle Breathe",
+      anim_p_float: "Float",
+      anim_p_sway: "Sway / Nod",
+      anim_p_pulse: "Pulse",
+      anim_p_draw: "Stroke Draw",
+      anim_p_spin: "Spin 360°",
+      piv_center: "Center",
+      piv_top: "Top",
+      piv_bottom: "Bottom",
+      piv_left: "Left",
+      piv_right: "Right",
       btn_checker_title: "Transparency checkerboard",
       btn_zoom_out_title: "Zoom out",
       btn_zoom_in_title: "Zoom in",
@@ -122,6 +148,32 @@
       tab_compare: "Слайдер",
       tab_svg: "Только SVG",
       tab_code: "SVG Код",
+      tab_animate: "✨ Анимация",
+      anim_pause: "⏸ Пауза",
+      anim_play: "▶ Играть",
+      anim_auto: "✨ Авто-Idle",
+      anim_strip_bg: "Прозрачный фон",
+      anim_export_rig: "📦 Чистые слои SVG",
+      anim_export_svg: "🎬 Скачать Animated SVG",
+      anim_layers_title: "Слои SVG (<g>)",
+      anim_props_title: "Анимация слоя",
+      anim_layer_id: "ID слоя",
+      anim_preset: "Пресет",
+      anim_pivot: "Пивот (ось)",
+      anim_duration: "Длительность",
+      anim_delay: "Задержка",
+      anim_p_none: "Нет",
+      anim_p_breathe: "Дыхание (Idle)",
+      anim_p_float: "Парение",
+      anim_p_sway: "Покачивание",
+      anim_p_pulse: "Пульсация",
+      anim_p_draw: "Прорисовка линий",
+      anim_p_spin: "Вращение 360°",
+      piv_center: "Центр",
+      piv_top: "Верх",
+      piv_bottom: "Низ",
+      piv_left: "Лево",
+      piv_right: "Право",
       btn_checker_title: "Шахматный фон прозрачности",
       btn_zoom_out_title: "Уменьшить",
       btn_zoom_in_title: "Увеличить",
@@ -436,6 +488,7 @@
     $("view-compare").classList.toggle("hidden", !hasItem || state.viewMode !== "compare");
     $("view-svg").classList.toggle("hidden", !hasItem || state.viewMode !== "svg");
     $("view-code").classList.toggle("hidden", !hasItem || state.viewMode !== "code");
+    $("view-animate").classList.toggle("hidden", !hasItem || state.viewMode !== "animate");
 
     if (!item) {
       $("active-item-badge").textContent = t("no_active_file");
@@ -502,6 +555,9 @@
 
     const codeEl = $("svg-code-pre").querySelector("code");
     codeEl.textContent = codeText || "";
+    if (state.viewMode === "animate") {
+      syncAnimateView(svgText);
+    }
     applyZoomTransform();
   }
 
@@ -801,6 +857,271 @@
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
+
+  // --- Animate & Layers Studio ---
+  const animState = {
+    sourceSvg: null,
+    layers: [],
+    selectedIdx: -1,
+    playing: true,
+    stripBg: false,
+  };
+
+  const ANIM_KEYFRAMES_CSS = `
+@keyframes ulsvg_breathe { 0%,100% { transform: scaleY(1) translateY(0px); } 50% { transform: scaleY(1.02) translateY(-3px); } }
+@keyframes ulsvg_float { 0%,100% { transform: translateY(0px); } 50% { transform: translateY(-10px); } }
+@keyframes ulsvg_sway { 0%,100% { transform: rotate(-2.5deg); } 50% { transform: rotate(2.5deg); } }
+@keyframes ulsvg_pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.045); } }
+@keyframes ulsvg_spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes ulsvg_draw { 0% { stroke-dashoffset: 1200; } 100% { stroke-dashoffset: 0; } }
+`.trim();
+
+  function syncAnimateView(svgText) {
+    if (!svgText) {
+      $("anim-preview-wrap").innerHTML = `<div style="color:var(--text-muted);font-size:12px;">${t("waiting_gen")}</div>`;
+      $("anim-layer-list").innerHTML = "";
+      return;
+    }
+    if (animState.sourceSvg !== svgText) {
+      animState.sourceSvg = svgText;
+      const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+      const groups = Array.from(doc.querySelectorAll("svg > g"));
+      const usedIds = new Set();
+      animState.layers = groups.map((g, idx) => {
+        let id = (g.getAttribute("id") || `layer_${idx + 1}`).trim();
+        let unique = id;
+        let n = 2;
+        while (usedIds.has(unique)) {
+          unique = `${id}_${n++}`;
+        }
+        usedIds.add(unique);
+        return {
+          idx,
+          id: unique,
+          visible: true,
+          preset: "none",
+          pivot: "center center",
+          duration: 2.5,
+          delay: 0.0,
+        };
+      });
+      animState.selectedIdx = animState.layers.length > 0 ? 0 : -1;
+    }
+    renderAnimLayerList();
+    renderAnimInspector();
+    renderAnimSvg();
+  }
+
+  function buildConfiguredSvg(includeAnimations) {
+    if (!animState.sourceSvg) return "";
+    const doc = new DOMParser().parseFromString(animState.sourceSvg, "image/svg+xml");
+    const svgEl = doc.querySelector("svg");
+    if (!svgEl) return animState.sourceSvg;
+
+    const groups = Array.from(svgEl.querySelectorAll(":scope > g"));
+    const cssRules = [];
+
+    groups.forEach((g, idx) => {
+      const cfg = animState.layers[idx];
+      if (!cfg) return;
+      g.setAttribute("id", cfg.id);
+      g.setAttribute("data-pivot", cfg.pivot);
+
+      const isBg = cfg.id.toLowerCase() === "background" || (idx === 0 && cfg.id.toLowerCase().includes("bg"));
+      if ((animState.stripBg && isBg) || !cfg.visible) {
+        if (includeAnimations === "clean" && animState.stripBg && isBg) {
+          g.remove();
+          return;
+        }
+        g.style.display = "none";
+      }
+
+      if (includeAnimations === true && cfg.preset !== "none") {
+        const safeId = CSS.escape ? CSS.escape(cfg.id) : cfg.id;
+        if (cfg.preset === "draw") {
+          cssRules.push(
+            `#${safeId} path, #${safeId} circle, #${safeId} rect, #${safeId} polygon { stroke-dasharray: 1200; stroke-dashoffset: 1200; animation: ulsvg_draw ${cfg.duration}s ease-in-out ${cfg.delay}s infinite alternate; }`
+          );
+        } else {
+          cssRules.push(
+            `#${safeId} { transform-box: fill-box; transform-origin: ${cfg.pivot}; animation: ulsvg_${cfg.preset} ${cfg.duration}s ease-in-out ${cfg.delay}s infinite; }`
+          );
+        }
+      }
+    });
+
+    if (includeAnimations === true && cssRules.length > 0) {
+      const styleEl = doc.createElementNS("http://www.w3.org/2000/svg", "style");
+      const playState = animState.playing ? "running" : "paused";
+      styleEl.textContent = `${ANIM_KEYFRAMES_CSS}\n${cssRules.join("\n")}\nsvg * { animation-play-state: ${playState}; }`;
+      svgEl.insertBefore(styleEl, svgEl.firstChild);
+    }
+
+    return new XMLSerializer().serializeToString(svgEl);
+  }
+
+  function renderAnimSvg() {
+    const html = buildConfiguredSvg(true);
+    const wrap = $("anim-preview-wrap");
+    wrap.innerHTML = html;
+    const svg = wrap.querySelector("svg");
+    if (svg) {
+      svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+      svg.style.width = "100%";
+      svg.style.height = "100%";
+      const groups = Array.from(svg.querySelectorAll(":scope > g"));
+      groups.forEach((g, idx) => {
+        g.style.cursor = "pointer";
+        if (idx === animState.selectedIdx) {
+          g.classList.add("anim-selected-glow");
+        }
+        g.addEventListener("click", (e) => {
+          e.stopPropagation();
+          animState.selectedIdx = idx;
+          renderAnimLayerList();
+          renderAnimInspector();
+          renderAnimSvg();
+        });
+      });
+    }
+    applyZoomTransform();
+  }
+
+  function renderAnimLayerList() {
+    const list = $("anim-layer-list");
+    list.innerHTML = "";
+    animState.layers.forEach((l, idx) => {
+      const row = document.createElement("div");
+      row.className = `anim-layer-item ${idx === animState.selectedIdx ? "selected" : ""}`;
+      row.innerHTML = `
+        <button class="btn btn-xs btn-ghost act-vis" title="Toggle">${l.visible ? "👁" : "🚫"}</button>
+        <span class="anim-layer-name" title="${escapeHtml(l.id)}">${escapeHtml(l.id)}</span>
+        ${l.preset !== "none" ? `<span class="anim-layer-tag">${l.preset}</span>` : ""}
+      `;
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".act-vis")) return;
+        animState.selectedIdx = idx;
+        renderAnimLayerList();
+        renderAnimInspector();
+        renderAnimSvg();
+      });
+      row.querySelector(".act-vis").addEventListener("click", () => {
+        l.visible = !l.visible;
+        renderAnimLayerList();
+        renderAnimSvg();
+      });
+      list.appendChild(row);
+    });
+  }
+
+  function renderAnimInspector() {
+    const l = animState.layers[animState.selectedIdx];
+    const has = Boolean(l);
+    $("anim-inspector").style.opacity = has ? "1" : "0.45";
+    $("anim-sel-name").textContent = l ? l.id : "—";
+    if (!l) return;
+    $("anim-input-id").value = l.id;
+    $("anim-preset").value = l.preset;
+    $("anim-pivot").value = l.pivot;
+    $("anim-dur").value = l.duration;
+    $("lbl-anim-dur").textContent = `${l.duration}s`;
+    $("anim-delay").value = l.delay;
+    $("lbl-anim-del").textContent = `${l.delay}s`;
+  }
+
+  $("anim-input-id").addEventListener("change", (e) => {
+    const l = animState.layers[animState.selectedIdx];
+    if (!l) return;
+    const clean = e.target.value.trim().replace(/\s+/g, "_") || l.id;
+    l.id = clean;
+    renderAnimLayerList();
+    renderAnimInspector();
+    renderAnimSvg();
+  });
+  $("anim-preset").addEventListener("change", (e) => {
+    const l = animState.layers[animState.selectedIdx];
+    if (!l) return;
+    l.preset = e.target.value;
+    renderAnimLayerList();
+    renderAnimSvg();
+  });
+  $("anim-pivot").addEventListener("change", (e) => {
+    const l = animState.layers[animState.selectedIdx];
+    if (!l) return;
+    l.pivot = e.target.value;
+    renderAnimSvg();
+  });
+  $("anim-dur").addEventListener("input", (e) => {
+    const l = animState.layers[animState.selectedIdx];
+    if (!l) return;
+    l.duration = parseFloat(e.target.value);
+    $("lbl-anim-dur").textContent = `${l.duration.toFixed(1)}s`;
+    renderAnimSvg();
+  });
+  $("anim-delay").addEventListener("input", (e) => {
+    const l = animState.layers[animState.selectedIdx];
+    if (!l) return;
+    l.delay = parseFloat(e.target.value);
+    $("lbl-anim-del").textContent = `${l.delay.toFixed(1)}s`;
+    renderAnimSvg();
+  });
+
+  $("btn-anim-play").addEventListener("click", () => {
+    animState.playing = !animState.playing;
+    $("btn-anim-play").textContent = animState.playing ? t("anim_pause") : t("anim_play");
+    renderAnimSvg();
+  });
+  $("chk-strip-bg").addEventListener("change", (e) => {
+    animState.stripBg = e.target.checked;
+    renderAnimSvg();
+  });
+  $("btn-anim-auto").addEventListener("click", () => {
+    animState.layers.forEach((l, idx) => {
+      const name = l.id.toLowerCase();
+      if (name === "background" || (idx === 0 && name.includes("bg"))) {
+        l.preset = "none";
+      } else if (/head|face|ear|hat/.test(name)) {
+        l.preset = "sway";
+        l.pivot = "center bottom";
+        l.duration = 3.2;
+      } else if (/hair|tail|cape|wing|arm|hand/.test(name)) {
+        l.preset = "sway";
+        l.pivot = "center top";
+        l.duration = 2.8;
+        l.delay = 0.2;
+      } else if (/body|torso|chest|character|badge|logo/.test(name)) {
+        l.preset = "breathe";
+        l.pivot = "center bottom";
+        l.duration = 2.6;
+      } else {
+        l.preset = "float";
+        l.pivot = "center center";
+        l.duration = 3.0;
+      }
+    });
+    renderAnimLayerList();
+    renderAnimInspector();
+    renderAnimSvg();
+  });
+
+  function downloadSvgString(svgStr, suffix) {
+    if (!svgStr) return;
+    const item = state.queue.items.find((i) => i.id === state.selectedId);
+    const name = (item?.filename || "vector").replace(/\.[^.]+$/, "") + suffix;
+    const blob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  $("btn-export-rigged").addEventListener("click", () => {
+    downloadSvgString(buildConfiguredSvg("clean"), "_rigged.svg");
+  });
+  $("btn-export-anim").addEventListener("click", () => {
+    downloadSvgString(buildConfiguredSvg(true), "_animated.svg");
+  });
 
   // --- Boot ---
   async function init() {
