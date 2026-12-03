@@ -452,9 +452,25 @@ class UnlimitedSVGEngine:
 
         from .config import APP_ROOT
 
-        # Unload Windows PyTorch model first so WSL2 has full GPU VRAM
-        if self.model is not None:
-            self.unload_model(log_cb=log_cb)
+        # Unload Windows PyTorch model first (wait for any in-flight preload) so WSL2 has full GPU VRAM
+        with self._lock:
+            if self.model is not None:
+                self.model = None
+                self.tokenizer = None
+                self._orig_generate = None
+                self.device_used = "unloaded"
+                self.dtype_used = ""
+                self.status = "unloaded"
+                gc.collect()
+                try:
+                    import torch
+
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                if log_cb:
+                    log_cb("Model unloaded and VRAM freed for WSL2 vLLM.")
 
         drive = APP_ROOT.drive.rstrip(":").lower()
         rest = APP_ROOT.as_posix().split(":", 1)[-1]
