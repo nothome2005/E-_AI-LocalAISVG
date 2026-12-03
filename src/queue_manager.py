@@ -50,7 +50,7 @@ class QueueManager:
         self._items: list[QueueItem] = []
         self._wake_event = threading.Event()
         self._cancel_current_event = threading.Event()
-        self.is_paused: bool = False
+        self.is_paused: bool = not bool(load_settings().get("auto_start_queue", False))
         self.active_item_id: str | None = None
         self.logs: list[dict[str, str]] = []
         self._stop_worker = False
@@ -116,11 +116,13 @@ class QueueManager:
 
         if added:
             self.log(f"Added {len(added)} image(s) to queue.")
-            self._broadcast("queue_update", self.get_snapshot())
             settings = load_settings()
             should_start = settings["auto_start_queue"] if auto_start is None else auto_start
-            if should_start and not self.is_paused:
+            if should_start:
+                with self._lock:
+                    self.is_paused = False
                 self._wake_event.set()
+            self._broadcast("queue_update", self.get_snapshot())
 
         return [i.to_public_dict() for i in added]
 
@@ -214,6 +216,12 @@ class QueueManager:
         while not self._stop_worker:
             item = self._next_queued()
             if item is None:
+                # Re-arm manual start gate once queue drains when auto_start_queue is off
+                if not self.is_paused and not load_settings().get("auto_start_queue", False):
+                    with self._lock:
+                        if not any(i.status == "queued" for i in self._items):
+                            self.is_paused = True
+                    self._broadcast("queue_update", self.get_snapshot())
                 self._wake_event.wait(timeout=0.5)
                 self._wake_event.clear()
                 continue
